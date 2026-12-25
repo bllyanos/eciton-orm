@@ -1,0 +1,180 @@
+import assert
+import lists
+import maps
+import options
+import results
+import sqlite
+import strings
+import sworm
+
+type Role =
+  | Admin
+  | Member
+
+struct User do
+  id: Int
+  name: String
+  @sworm.Unique
+  email: String
+  age: Option[Int]
+  role: Role
+  active: Bool = true
+end
+
+struct NewUser do
+  name: String
+  email: String
+  age: Option[Int]
+  role: Role = Member
+end
+
+@sworm.Table("articles")
+struct BlogPost do
+  @sworm.Key
+  @sqlite.Name("post_id")
+  number: Int
+  @sworm.References("users(id)")
+  author: Int
+  title: String
+  price: Decimal
+  raw: Bytes
+end
+
+struct NewPost do
+  author: Int
+  title: String
+  price: Decimal = Decimal("1.50")
+  raw: Bytes = b"\x00"
+end
+
+struct Word do
+  text: String
+end
+
+struct UserProfile do
+  id: Int
+end
+
+fn ready() Address[Database] do
+  db = sqlite.open(":memory:") |> results.unwrap
+  sworm.create(db, User) |> results.unwrap
+  sworm.create(db, BlogPost) |> results.unwrap
+  db
+end
+
+fn add(db: Address[Database], name: String, age: Option[Int]) User do
+  sworm.insert(db, User, NewUser(name:, email: name + "@example.com", age:)) |> results.unwrap
+end
+
+fn names(users: Result[List[User], String]) List[String], do: users |> results.unwrap |> lists.map(u -> u.name)
+
+test "names of tables" do
+  assert.equal(sworm.table(User), "users")
+  assert.equal(sworm.table(UserProfile), "user_profiles")
+  assert.equal(sworm.table(BlogPost), "articles")
+end
+
+test "tables come from structs" do
+  db = ready()
+  # A second time changes nothing.
+  assert.equal(sworm.create(db, User), Ok())
+  sql: Option[String] = call First("select sql from sqlite_master where name = 'users'") on db |> results.unwrap
+  assert.equal(sql, Some("""
+CREATE TABLE "users" (
+  "id" integer primary key,
+  "name" text not null,
+  "email" text not null unique,
+  "age" integer,
+  "role" text not null,
+  "active" integer not null default 1
+)
+""" |> strings.trim))
+end
+
+test "a row goes in and comes out" do
+  db = ready()
+  ada = add(db, "ada", Some(36))
+  assert.equal(ada, User(id: 1, name: "ada", email: "ada@example.com", age: Some(36), role: Member))
+  assert.equal(sworm.find(db, User, 1), Ok(Some(ada)))
+  assert.equal(sworm.find(db, User, 2), Ok(None))
+
+  older = ada with (age: Some(37), role: Admin, active: false)
+  assert.equal(sworm.update(db, older), Ok(older))
+  assert.equal(sworm.find(db, User, 1), Ok(Some(older)))
+  assert.is_true(results.unwrap_err(sworm.update(db, ada with (id: 9))) |> strings.contains("no row in users"))
+
+  assert.equal(sworm.delete(db, User, 1), Ok(true))
+  assert.equal(sworm.delete(db, User, 1), Ok(false))
+end
+
+test "other keys and names" do
+  db = ready()
+  add(db, "ada", None)
+  post = sworm.insert(db, BlogPost, NewPost(author: 1, title: "x'); drop table users; --")) |> results.unwrap
+  assert.equal(post, BlogPost(number: 1, author: 1, title: "x'); drop table users; --", price: Decimal("1.50"), raw: b"\x00"))
+  assert.equal(sworm.update(db, post with (title: "new")) |> results.is_ok, true)
+  assert.equal(sworm.find(db, BlogPost, 1) |> results.unwrap |> options.unwrap, post with (title: "new"))
+end
+
+test "questions" do
+  db = ready()
+  for (name, age) in [("ada", Some(36)), ("bob", Some(17)), ("eve", Some(52)), ("joe", None)] do
+    add(db, name, age)
+  end
+  users = sworm.from(User)
+  assert.equal(users |> sworm.where("age >= ?", 18) |> sworm.order_by("age desc") |> sworm.all(db) |> names, ["eve", "ada"])
+  assert.equal(users |> sworm.where("age > ? or name = ?", (40, "bob")) |> sworm.where("active") |> sworm.order_by("id") |> sworm.all(db) |> names, ["bob", "eve"])
+  assert.equal(users |> sworm.where_in("name", ["joe", "ada", "x"]) |> sworm.order_by("id") |> sworm.all(db) |> names, ["ada", "joe"])
+  nobody: List[String] = []
+  assert.equal(users |> sworm.where_in("name", nobody) |> sworm.count(db), Ok(0))
+  assert.equal(users |> sworm.order_by("id") |> sworm.skip(1) |> sworm.limit(2) |> sworm.all(db) |> names, ["bob", "eve"])
+  assert.equal(users |> sworm.count(db), Ok(4))
+  young = users |> sworm.where("age is null") |> sworm.first(db) |> results.unwrap |> options.unwrap
+  assert.equal(young.name, "joe")
+  assert.equal(users |> sworm.where("age < ?", 18) |> sworm.delete_all(db), Ok(1))
+  assert.is_true(users |> sworm.limit(1) |> sworm.delete_all(db) |> results.is_err)
+  assert.equal(users |> sworm.count(db), Ok(3))
+end
+
+test "rows by the rows they belong to" do
+  db = ready()
+  for name in ["ada", "bob"] do
+    add(db, name, None)
+  end
+  for (author, title) in [(1, "a"), (2, "b"), (1, "c")] do
+    sworm.insert(db, BlogPost, NewPost(author:, title:)) |> results.unwrap
+  end
+  groups = sworm.from(BlogPost) |> sworm.order_by("post_id") |> sworm.grouped("author", [1, 2, 3], p -> p.author, db) |> results.unwrap
+  titles = lists.map([1, 2, 3], who -> maps.get(groups, who) |> options.unwrap |> lists.map(p -> p.title))
+  assert.equal(titles, [["a", "c"], ["b"], []])
+end
+
+test "a transaction is a database too" do
+  db = ready()
+  failed: Result[User, String] = sqlite.transaction(db, tx -> do
+    sworm.insert(tx, User, NewUser(name: "ada", email: "a", age: None))?
+    sworm.insert(tx, User, NewUser(name: "bob", email: "a", age: None))
+  end)
+  assert.is_true(results.unwrap_err(failed) |> strings.contains("UNIQUE"))
+  assert.equal(sworm.from(User) |> sworm.count(db), Ok(0))
+end
+
+test "steps" do
+  db = sqlite.open(":memory:") |> results.unwrap
+  first = "create table words (text text not null)"
+  second = "insert into words values ('a'); insert into words values ('b')"
+  assert.equal(sworm.migrate(db, [first]), Ok(1))
+  assert.equal(sworm.migrate(db, [first, second]), Ok(1))
+  assert.equal(sworm.migrate(db, [first, second]), Ok(0))
+  assert.equal(sworm.from(Word) |> sworm.count(db), Ok(2))
+  # A step that fails halfway has not happened, and neither has one before it.
+  assert.is_true(results.unwrap_err(sworm.migrate(db, [first, second, "delete from words", "delete from words; nonsense"])) |> strings.starts_with("step 4: "))
+  assert.equal(sworm.from(Word) |> sworm.count(db), Ok(2))
+  assert.is_true(results.unwrap_err(sworm.migrate(db, ["other", second])) |> strings.contains("step 1"))
+end
+
+test "what has no key" do
+  db = sqlite.open(":memory:") |> results.unwrap
+  assert.equal(sworm.create(db, Word), Ok())
+  assert.is_true(results.unwrap_err(sworm.find(db, Word, 1)) |> strings.contains("no field `id`"))
+end

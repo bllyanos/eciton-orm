@@ -388,7 +388,7 @@ pub fn show(plan: Plan) String do
   lists.join(hints + steps, "")
 end
 
-fn merged(parts: List[Plan]) Plan, do: Plan(steps: flat(lists.map(parts, p -> p.steps)), hints: flat(lists.map(parts, p -> p.hints)))
+fn merged(parts: List[Plan]) Plan, do: Plan(steps: lists.flat_map(parts, p -> p.steps), hints: lists.flat_map(parts, p -> p.hints))
 
 fn step(sql: String) Plan, do: Plan(steps: [sql], hints: [])
 fn hint(text: String) Plan, do: Plan(steps: [], hints: [text])
@@ -639,20 +639,13 @@ pub fn insert[A, B](db: Address[Store], into: Type[A], row: B) Result[A, String]
   given = columns(B)
   places = given |> lists.map(c -> ":" + c.label) |> lists.join(", ")
   # A struct for a new row can leave the names to the one of the table.
-  names = lists.map(given, c -> options.unwrap_or(lists.find(columns(into), t -> t.field.name == c.field.name) |> name_of, c.name))
+  names = lists.map(given, c -> options.unwrap_or(lists.find(columns(into), t -> t.field.name == c.field.name) |> options.map(t -> t.name), c.name))
   sql = "insert into #{quoted(table(into))} (#{listed(names)}) values (#{places}) returning #{listed_of(into)}"
   added: Option[A] = call First(sql, row) on db?
   options.ok_or(added, "the database did not add the row")
 end
 
 fn listed(names: List[String]) String, do: names |> lists.map(quoted) |> lists.join(", ")
-
-fn name_of(column: Option[Column]) Option[String] do
-  match column do
-    Some(found) -> Some(found.name)
-    None -> None
-  end
-end
 
 fn listed_of[A](of: Type[A]) String do
   columns(of) |> lists.map(c -> if c.name == c.label do quoted(c.name) else "#{quoted(c.name)} as #{quoted(c.label)}" end) |> lists.join(", ")
@@ -855,8 +848,8 @@ end
 fn glued(texts: List[Piece], between: String) Piece do
   Piece(
     sql: lists.map(texts, t -> t.sql) |> lists.join(between),
-    values: lists.map(texts, t -> t.values) |> flat,
-    are_bytes: lists.map(texts, t -> t.are_bytes) |> flat,
+    values: lists.flat_map(texts, t -> t.values),
+    are_bytes: lists.flat_map(texts, t -> t.are_bytes),
   )
 end
 
@@ -879,8 +872,6 @@ pub fn limit[A](query: Select[A], count: Int) Select[A], do: query with (most: S
 
 ## Leaves out so many rows at the start.
 pub fn skip[A](query: Select[A], count: Int) Select[A], do: query with (skipped: count)
-
-fn flat[A](all: List[List[A]]) List[A], do: lists.reduce(all, [], (so_far, some) -> so_far + some)
 
 # ---- joins
 
@@ -1002,18 +993,11 @@ fn text_of[A](query: Select[A], keyed: Option[String], is_json: Bool) Piece do
     end
     sides -> do
       all = lists.enumerate(sides)
-      listed = lists.map(all, one -> do
-        i, side = one
+      listed = lists.map(all, (i, side) -> do
         listed_as(side, letter(i) + ".", if can_miss(side) do "#{i}?." else "#{i}." end, is_json)
       end) |> lists.join(", ")
-      order = lists.map(all, one -> do
-        i, side = one
-        outer_order(side, letter(i) + ".")
-      end) |> flat |> lists.join(", ")
-      from = lists.map(all, one -> do
-        i, side = one
-        source(side, letter(i))
-      end) |> glued("")
+      order = lists.flat_map(all, (i, side) -> outer_order(side, letter(i) + ".")) |> lists.join(", ")
+      from = lists.map(all, (i, side) -> source(side, letter(i))) |> glued("")
       from with (sql: "select #{listed} from #{from.sql}#{if order == "" do "" else " order by " + order end}#{cut_off(query.most, query.skipped)}")
     end
   end
@@ -1084,8 +1068,7 @@ fn ready[A](query: Select[A], text: Piece, db: Address[Store]) Result[(String, M
     return Err("the conditions have #{places} places for values, and got #{lists.length(text.values)}")
   end
   is_hex = lists.any(text.are_bytes, is -> is) and dialect_of(db)? == SQLite
-  values = lists.enumerate(text.values) |> lists.map(one -> do
-    i, value = one
+  values = lists.enumerate(text.values) |> lists.map((i, value) -> do
     value = match value do
       Text(raw) when is_hex and lists.get(text.are_bytes, i) == Some(true) -> Text(bytes.from_base64(raw) |> results.unwrap |> bytes.to_hex)
       _ -> value
@@ -1146,8 +1129,7 @@ pub fn grouped[A, K](query: Select[A], field: FieldOf[A, K], keys: List[K], db: 
   statement, values = ready(query, text_of(query, Some(column_of(field)), wants_json(query, db)?), db)?
   rows: List[(K, A)] = call Query(statement, values) on db?
   # From the end, as adding at the front of a list is quick.
-  Ok(lists.reverse(rows) |> lists.reduce(empty, (groups, both) -> do
-    k, row = both
+  Ok(lists.reverse(rows) |> lists.reduce(empty, (groups, (k, row)) -> do
     maps.put(groups, k, [row | options.unwrap_or(maps.get(groups, k), [])])
   end))
 end

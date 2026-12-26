@@ -70,7 +70,7 @@ sworm itself does not need that package, so whoever only uses SQLite does not ge
 | `Bool` | `integer` | `boolean` |
 | `Decimal` | `text` | `numeric` |
 | `String` | `text` | `text` |
-| `Bytes` | `blob` | not yet, see swarm-pg |
+| `Bytes` | `blob` | `bytea` |
 | `List[Int]` | | `bigint[]` |
 
 A key that is a whole number comes from the database. For PostgreSQL that is an identity.
@@ -103,8 +103,9 @@ A key that is a whole number comes from the database. For PostgreSQL that is an 
 - Checks of conditions when the program compiles. A wrong column is an `Err` from the database.
 - Joins. `grouped` does what most of them are for, and `sqlite` and `pg` take any SQL.
 - Changes of a table that is there already. Write them as a step for `migrate`.
-- Bytes as the value of a condition. A Decimal works there with PostgreSQL, up to about 15 digits. In
+- A Decimal with many digits as the value of a condition. With PostgreSQL about 15 of them count. In
   SQLite it is kept as a text.
+- Newtypes in tables. Such a field is kept as a text, whatever is in it.
 
 ## Working on it
 

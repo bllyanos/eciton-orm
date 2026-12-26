@@ -209,3 +209,27 @@ test "what has no key" do
   assert.equal(sworm.create(db, Word), Ok())
   assert.is_true(results.unwrap_err(sworm.find(db, Word, 1)) |> strings.contains("no field `id`"))
 end
+
+test "Bytes are values like others" do
+  db = ready()
+  add(db, "ada", None)
+  for (title, raw) in [("a", b"\0\xff"), ("b", b"b"), ("c", b"")] do
+    sworm.insert(db, BlogPost, NewPost(author: 1, title:, raw:)) |> results.unwrap
+  end
+  titles = query -> titles_of(query, db)
+  posts = sworm.from(BlogPost)
+  assert.equal(posts |> sworm.where("raw = ?", b"\0\xff") |> titles, ["a"])
+  assert.equal(posts |> sworm.where("title <> '?' and raw <> ? and title < ?", (b"b", "c")) |> titles, ["a"])
+  assert.equal(posts |> sworm.where("author = ?", 1) |> sworm.where_in("raw", [b"", b"b"]) |> titles, ["b", "c"])
+  assert.equal(posts |> sworm.where("raw = ?", Some(b"b")) |> sworm.count(db), Ok(1))
+  assert.equal(posts |> sworm.where("raw = ?", b"b") |> sworm.first(db) |> results.unwrap |> options.unwrap |> p_title, "b")
+  assert.equal(posts |> sworm.where("title = ?", "Yg==") |> titles, [])
+  assert.equal(posts |> sworm.where("raw = ?", b"b") |> sworm.delete_all(db), Ok(1))
+  assert.equal(titles(posts), ["a", "c"])
+end
+
+fn titles_of(query: Select[BlogPost], db: Address[Database]) List[String] do
+  query |> sworm.order_by("title") |> sworm.all(db) |> results.unwrap |> lists.map(p -> p.title)
+end
+
+fn p_title(post: BlogPost) String, do: post.title

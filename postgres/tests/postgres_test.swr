@@ -185,3 +185,28 @@ test "steps" do
   assert.equal(sworm.from(Word) |> sworm.count(db), Ok(3))
   assert.is_true(results.unwrap_err(sworm.migrate(db, ["other", second])) |> strings.contains("step 1"))
 end
+
+struct Photo do
+  id: Int
+  title: String
+  data: Bytes
+  small: Option[Bytes]
+end
+
+struct NewPhoto do
+  title: String
+  data: Bytes
+end
+
+test "Bytes are bytea" do
+  db = ready()
+  call Run("drop table if exists photos") on db |> results.unwrap
+  sworm.create(db, Photo) |> results.unwrap
+  photo = sworm.insert(db, Photo, NewPhoto(title: "cat", data: b"\0\xff")) |> results.unwrap
+  assert.equal(photo, Photo(id: 1, title: "cat", data: b"\0\xff", small: None))
+  assert.equal(sworm.update(db, photo with (small: Some(b"s"))), Ok(photo with (small: Some(b"s"))))
+  found = sworm.from(Photo) |> sworm.where("data = ? and title = ?", (b"\0\xff", "cat"))
+  assert.equal(found |> sworm.count(db), Ok(1))
+  assert.equal(sworm.from(Photo) |> sworm.where_in("data", [b"x", b"\0\xff"]) |> sworm.count(db), Ok(1))
+  assert.equal(sworm.from(Photo) |> sworm.where("small = ?", b"t") |> sworm.count(db), Ok(0))
+end

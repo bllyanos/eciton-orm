@@ -27,6 +27,7 @@
 # Conditions are SQL, and values go in its places, so nobody can break out of them. Everything
 # takes the address of a database, and that of a transaction is one too.
 
+import bytes
 import json
 import lists
 import maps
@@ -70,6 +71,8 @@ pub struct Select[A] do
   of: Type[A]
   conditions: List[String]
   values: List[Json]
+  # For each value, whether it is Bytes. As Json they are a text.
+  are_bytes: List[Bool]
   order: List[String]
   most: Option[Int]
   skipped: Int
@@ -308,7 +311,7 @@ end
 # ---- many rows
 
 ## All rows of a table, until something narrows it down.
-pub fn from[A](of: Type[A]) Select[A], do: Select(of:, conditions: [], values: [], order: [], most: None, skipped: 0)
+pub fn from[A](of: Type[A]) Select[A], do: Select(of:, conditions: [], values: [], are_bytes: [], order: [], most: None, skipped: 0)
 
 ## Only the rows for which this is true. The condition is SQL without values.
 pub fn where[A](query: Select[A], condition: String) Select[A] do
@@ -323,15 +326,65 @@ pub fn where[A, V](query: Select[A], condition: String, values: V) Select[A] do
     Array(items) -> items
     one -> [one]
   end
-  query with (conditions: query.conditions + [condition], values: query.values + more)
+  are_bytes = lists.map(kinds(reflection.name(V), more), kind -> kind == "Bytes" or kind == "Option[Bytes]")
+  query with (conditions: query.conditions + [condition], values: query.values + more, are_bytes: query.are_bytes + are_bytes)
 end
+
+# The type of each of these values: `(Int, Bytes)` has one for each, and `List[Bytes]` the same for all.
+fn kinds(name: String, values: List[Json]) List[String] do
+  if strings.starts_with(name, "List[") do
+    kind = regex.replace(name, r"^List\[(.*)\]$", "$1")
+    return lists.map(values, _ -> kind)
+  end
+  if not strings.starts_with(name, "(") do
+    return [name]
+  end
+  parts = regex.find_all(regex.replace(name, r"^\((.*)\)$", "$1"), r"[\[\]()]|, |[^\[\](), ]+") |> lists.map(m -> m.text)
+  done, last, _ = lists.reduce(parts, ([], "", 0), (so_far, part) -> do
+    done, now, depth = so_far
+    match part do
+      ", " when depth == 0 -> (done + [now], "", 0)
+      "(" -> (done, now + part, depth + 1)
+      "[" -> (done, now + part, depth + 1)
+      ")" -> (done, now + part, depth - 1)
+      "]" -> (done, now + part, depth - 1)
+      _ -> (done, now + part, depth)
+    end
+  end)
+  done + [last]
+end
+
+# A question as this database needs it. A text is never the same as Bytes in SQLite, so there they
+# go as a text in hex, and the statement makes Bytes of it. Postgres knows what a place is for.
+fn fitted[A](query: Select[A], db: Address[Store]) Result[Select[A], String] do
+  if not lists.any(query.are_bytes, is -> is) or dialect_of(db)? == Postgres do
+    return Ok(query)
+  end
+  parts = query.conditions |> lists.map(c -> "(#{c})") |> lists.join(" and ") |> parts_of
+  values = lists.enumerate(query.values) |> lists.map(one -> do
+    i, value = one
+    match value do
+      Text(text) when lists.get(query.are_bytes, i) == Some(true) -> Text(bytes.from_base64(text) |> results.unwrap |> bytes.to_hex)
+      _ -> value
+    end
+  end)
+  Ok(query with (conditions: [lists.join(in_hex(parts, query.are_bytes), "")], values:))
+end
+
+fn in_hex(parts: List[String], are_bytes: List[Bool]) List[String]
+fn in_hex([], _), do: []
+fn in_hex(["?" | more], [true | rest]), do: ["unhex(?)" | in_hex(more, rest)]
+fn in_hex(["?" | more], [_ | rest]), do: ["?" | in_hex(more, rest)]
+fn in_hex([part | more], are_bytes), do: [part | in_hex(more, are_bytes)]
 
 # Texts, names in quotes and comments can have a `?` in them too.
 TOKEN = "(?s:'(?:[^']|'')*'|\"[^\"]*\"|--[^\n]*|/\\*.*?\\*/|\\?\\?|[^'\"?/-]+|.)"
 
+fn parts_of(sql: String) List[String], do: regex.find_all(sql, TOKEN) |> lists.map(m -> m.text)
+
 # Every `?` gets a name, which both databases know, in the order of the values.
 fn with_names(sql: String) (String, Int) do
-  parts = regex.find_all(sql, TOKEN) |> lists.map(m -> m.text)
+  parts = parts_of(sql)
   (lists.join(numbered(parts, 1), ""), parts |> lists.filter(p -> p == "?") |> lists.length)
 end
 
@@ -397,16 +450,19 @@ pub fn sql[A](query: Select[A]) String, do: "select #{listed_of(query.of)} from 
 
 ## The rows, as values of the struct.
 pub fn all[A](query: Select[A], db: Address[Store]) Result[List[A], String] do
+  query = fitted(query, db)?
   call Query(sql(query), given(query)?) on db
 end
 
 ## The first row, if there is any.
 pub fn first[A](query: Select[A], db: Address[Store]) Result[Option[A], String] do
+  query = fitted(query, db)?
   call First(sql(limit(query, 1)), given(query)?) on db
 end
 
 ## How many rows there are.
 pub fn count[A](query: Select[A], db: Address[Store]) Result[Int, String] do
+  query = fitted(query, db)?
   number: Option[Int] = call First("select count(*) from (#{sql(query)}) as found", given(query)?) on db?
   Ok(options.unwrap_or(number, 0))
 end
@@ -416,6 +472,7 @@ pub fn delete_all[A](query: Select[A], db: Address[Store]) Result[Int, String] d
   if options.is_some(query.most) or query.skipped > 0 do
     return Err("`limit` and `skip` do not work with `delete_all`")
   end
+  query = fitted(query, db)?
   call Run("delete from #{quoted(table(query.of))}#{conditions(query)}", given(query)?) on db
 end
 

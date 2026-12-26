@@ -405,3 +405,115 @@ test "rows by a key with other names" do
   named = sworm.from(Team) |> sworm.grouped(Team.name, ["red"], db) |> results.unwrap
   assert.equal(maps.get(named, "red"), Some([Team(id: 1, name: "red", chief: Some(11))]))
 end
+
+struct Club do
+  id: Int
+  title: String
+end
+
+# The same table, as a program has it later and later.
+@sworm.Table("members")
+struct Member1 do
+  id: Int
+  nick: String
+  old: Option[Int]
+  age: Int
+end
+
+@sworm.Table("members")
+struct Member2 do
+  id: Int
+  nick: String
+  @sworm.Index
+  age: Int
+  @sworm.References("clubs(id)")
+  club: Option[Int]
+  points: Int = 7
+  motto: String = "it's ?"
+  @sworm.Unique
+  code: Option[String]
+end
+
+@sworm.Table("members")
+struct Member3 do
+  id: Int
+  nick: Int
+  age: Option[Int]
+  club: Int
+  points: Int = 7
+  motto: String = "it's ?"
+  @sworm.Unique
+  code: Option[String]
+  email: String
+end
+
+fn no_tables() Address[Pool] do
+  db = open()
+  call Run("drop table if exists members, clubs, sworm_steps cascade") on db |> results.unwrap
+  db
+end
+
+test "a plan makes tables, and then nothing" do
+  db = no_tables()
+  tables = [sworm.schema(Club), sworm.schema(Member2)]
+  first = sworm.plan(db, tables) |> results.unwrap
+  assert.equal((lists.length(first.steps), first.hints), (3, []))
+  assert.equal(lists.last(first.steps), Some("create index \"members_age_index\" on \"members\" (\"age\")"))
+  # It only looks.
+  assert.equal(sworm.plan(db, tables), Ok(first))
+  assert.equal(sworm.migrate(db, [sworm.show(first)]), Ok(1))
+  assert.equal(sworm.plan(db, tables) |> results.unwrap |> sworm.show, "")
+
+  # `create` makes the same.
+  db = no_tables()
+  sworm.create(db, Club) |> results.unwrap
+  sworm.create(db, Member2) |> results.unwrap
+  sworm.create(db, Member2) |> results.unwrap
+  assert.equal(sworm.plan(db, tables) |> results.unwrap |> sworm.show, "")
+  assert.is_true(sworm.plan(db, [sworm.schema(Member1), sworm.schema(Member2)]) |> results.unwrap_err |> strings.contains("two of the structs"))
+end
+
+test "a plan brings a table along, and loses nothing" do
+  db = no_tables()
+  sworm.create(db, Club) |> results.unwrap
+  sworm.create(db, Member1) |> results.unwrap
+  ada = Member1(id: 1, nick: "ada", old: Some(5), age: 36)
+  sworm.insert(db, Member1, ada) |> results.unwrap
+  changes = sworm.plan(db, [sworm.schema(Member2)]) |> results.unwrap
+  assert.equal(changes.steps, [
+    "alter table \"members\" add column \"club\" bigint references clubs(id)",
+    "alter table \"members\" add column \"points\" bigint not null default 7",
+    "alter table \"members\" add column \"motto\" text not null default 'it''s ?'",
+    "alter table \"members\" add column \"code\" text",
+    "create index \"members_age_index\" on \"members\" (\"age\")",
+    "create unique index \"members_code_key\" on \"members\" (\"code\")",
+  ])
+  says = text -> lists.any(changes.hints, h -> strings.contains(h, text))
+  assert.is_true(says("members.old is in no field"))
+  assert.is_true(says("rename column \"old\" to \"points\""))
+  assert.equal(sworm.migrate(db, [sworm.show(changes)]), Ok(1))
+  assert.equal(sworm.find(db, Member2, 1), Ok(Some(Member2(id: 1, nick: "ada", age: 36, club: None, motto: "it's ?", code: None))))
+  # The column is still there, until somebody asks for that.
+  assert.equal(sworm.find(db, Member1, 1), Ok(Some(ada)))
+  after = sworm.plan(db, [sworm.schema(Member2)]) |> results.unwrap
+  assert.equal((after.steps, lists.length(after.hints)), ([], 1))
+  dropping = sworm.plan_with_drops(db, [sworm.schema(Member2)]) |> results.unwrap
+  assert.equal(dropping, sworm.Plan(steps: ["alter table \"members\" drop column \"old\""], hints: []))
+  assert.equal(sworm.migrate(db, [sworm.show(changes), sworm.show(dropping)]), Ok(1))
+  assert.equal(sworm.plan(db, [sworm.schema(Member2)]) |> results.unwrap |> sworm.show, "")
+end
+
+test "what a plan leaves to somebody" do
+  db = no_tables()
+  sworm.create(db, Club) |> results.unwrap
+  sworm.create(db, Member2) |> results.unwrap
+  empty = sworm.plan(db, [sworm.schema(Member3)]) |> results.unwrap
+  assert.is_true(lists.any(empty.steps, s -> strings.contains(s, "add column \"email\" text not null")))
+  sworm.insert(db, Member2, Member2(id: 1, nick: "ada", age: 36, club: None, code: None)) |> results.unwrap
+  changes = sworm.plan(db, [sworm.schema(Member3)]) |> results.unwrap
+  assert.equal(changes.steps, ["alter table \"members\" alter column \"age\" drop not null"])
+  for text in ["members.email is new, and the rows that are there need a value", "members.nick is text in the database, and bigint would fit its Int", "members.club can be NULL in the database"] do
+    assert.is_true(lists.any(changes.hints, h -> strings.starts_with(h, text)))
+  end
+  assert.is_true(sworm.show(changes) |> strings.starts_with("-- members."))
+end

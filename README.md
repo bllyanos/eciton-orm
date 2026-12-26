@@ -81,6 +81,7 @@ A key that is a whole number comes from the database. For PostgreSQL that is an 
 | --- | --- |
 | `create(db, User)` | makes the table if it is not there |
 | `migrate(db, [...])` | does each step of SQL that this database has not seen, once |
+| `plan(db, [schema(User)])`, `show(plan)` | what has to change so that the tables are like the structs, as SQL |
 | `insert(db, User, row)` | adds a row, and gives it back with its `id` |
 | `find(db, User, id)` | the row with this key, or `None` |
 | `update(db, user)` | writes all fields of a row |
@@ -91,7 +92,7 @@ A key that is a whole number comes from the database. For PostgreSQL that is an 
 | `join`, `left_join` | two or three tables at once, as tuples of structs |
 | `sql(query)` | shows what a question does |
 
-- **Notes for a struct:** `@sworm.Table("people")`, `@sworm.Key`, `@sworm.Unique`,
+- **Notes for a struct:** `@sworm.Table("people")`, `@sworm.Key`, `@sworm.Unique`, `@sworm.Index`,
   `@sworm.References("users(id)")`, and `@sworm.Name("created_at")` for the name of a column.
 - **Values go in places** of the SQL, never into its text.
 - **Transactions** are those of `sqlite` and `pg`: hand `tx` over instead of `db`.
@@ -146,9 +147,36 @@ everybody = sworm.left_join(adults, posts, User.id, Post.author) |> sworm.all(db
 - **For more than that** there is SQL, which can give structs in tuples too:
   `select a.id as "0.id", b.id as "1?.id" ...`.
 
+## When a struct changes
+
+`create` leaves a table alone that is there. `plan` compares it with the struct, and says in SQL what would
+have to happen. It only looks:
+
+```swarm
+changes = sworm.plan(db, [sworm.schema(User), sworm.schema(Post)])?
+io.print(sworm.show(changes))
+```
+
+```sql
+-- users.nick is in no field. `plan_with_drops` drops it, with all that is in it
+alter table "users" add column "points" bigint not null default 7;
+create index "users_age_index" on "users" ("age");
+```
+
+Look at it, and keep it as the next step of `migrate`. `changes.steps` has the statements one by one, and
+`changes.hints` what somebody has to decide.
+
+- **Steps lose nothing.** New tables, new columns, `@sworm.Unique` and `@sworm.Index` are steps, and in PostgreSQL also
+  a field that became an Option. Only `plan_with_drops` drops the columns that no field has.
+- **Hints are for the rest**, with the SQL for it where there is one: another type, an Option that became a
+  value, another key, a column that may only have a new name, and a new field without a default, if the table
+  has rows.
+- **SQLite cannot change a column.** That needs a new table with the rows copied over, which is a hint.
+- **Not compared** are defaults, `References` of a column that is there, and tables without a struct.
+- Each table has one struct in the list, and one that others refer to comes first.
+
 ## What there is not
 
-- Changes of a table that is there already. Write them as a step for `migrate`.
 - A Decimal with many digits as a value of `where_sql`. About 15 of them count. With fields all of them
   do in PostgreSQL.
 - Newtypes in tables. Such a field is kept as a text, whatever is in it.

@@ -541,6 +541,79 @@ pub fn skip[A](query: Select[A], count: Int) Select[A], do: query with (skipped:
 
 fn flat[A](all: List[List[A]]) List[A], do: lists.reduce(all, [], (so_far, some) -> so_far + some)
 
+# ---- joins
+
+## Two tables at once: each row with those of the other table that have the same value in a
+## field. A row that has none is left out.
+##
+## ```swarm
+## #| import sworm
+## #| struct User do
+## #|   id: Int
+## #|   name: String
+## #| end
+## #| struct Post do
+## #|   id: Int
+## #|   author: Int
+## #| end
+## #| fn work(db: Address[Database]) Result[Void, String] do
+## posts = sworm.from(Post) |> sworm.order_by_desc(Post.id)
+## found = sworm.from(User) |> sworm.join(posts, User.id, Post.author) |> sworm.limit(10) |> sworm.all(db)?
+## for (user, post) in found do
+##   io.print(user.name, post.id)
+## end
+## #|   Ok()
+## #| end
+## ```
+##
+## Conditions, `limit` and `skip` of a table count before it is joined, and `limit` and `skip` after
+## that count for all together. The rows are in the order of the first table, and then of the next.
+pub fn join[A, B, K](query: Select[A], other: Select[B], field: FieldOf[A, K], its: FieldOf[B, K]) Select[(A, B)] do
+  joined(query, other, 0, column_of(field), column_of(its), false)
+end
+
+## The same, but a row that has no other one is there too, with `None`.
+pub fn left_join[A, B, K](query: Select[A], other: Select[B], field: FieldOf[A, K], its: FieldOf[B, K]) Select[(A, Option[B])] do
+  joined(query, other, 0, column_of(field), column_of(its), true)
+end
+
+## A third table, which belongs to the first one:
+## `sworm.from(User) |> sworm.join(posts, User.id, Post.author) |> sworm.join_first(teams, User.team, Team.id)`.
+## For more than that there is SQL, with columns called `0.id` and `1?.id`.
+pub fn join_first[A, B, C, K](query: Select[(A, B)], other: Select[C], field: FieldOf[A, K], its: FieldOf[C, K]) Select[(A, B, C)] do
+  joined(query, other, 0, column_of(field), column_of(its), false)
+end
+
+## The same, with `None` where there is no such row.
+pub fn left_join_first[A, B, C, K](query: Select[(A, B)], other: Select[C], field: FieldOf[A, K], its: FieldOf[C, K]) Select[(A, B, Option[C])] do
+  joined(query, other, 0, column_of(field), column_of(its), true)
+end
+
+## A third table, which belongs to the second one.
+pub fn join_second[A, B, C, K](query: Select[(A, B)], other: Select[C], field: FieldOf[B, K], its: FieldOf[C, K]) Select[(A, B, C)] do
+  joined(query, other, 1, column_of(field), column_of(its), false)
+end
+
+## The same, with `None` where there is no such row.
+pub fn left_join_second[A, B, C, K](query: Select[(A, B)], other: Select[C], field: FieldOf[B, K], its: FieldOf[C, K]) Select[(A, B, Option[C])] do
+  joined(query, other, 1, column_of(field), column_of(its), true)
+end
+
+fn joined[A, B, C](query: Select[A], other: Select[B], side: Int, its: String, own: String, can_miss: Bool) Select[C] do
+  is_cut = lists.length(query.sides) > 1 and (query.most != None or query.skipped > 0)
+  wrong = if is_cut do Some("`limit` and `skip` of a join come after the last table") elsif query.wrong == None do other.wrong else query.wrong end
+  next_side = closed(other) |> lists.map(s -> s with (on: Some(On(own:, side:, its:, can_miss:))))
+  Select(sides: closed(query) + next_side, wrong:)
+end
+
+# From here on, `limit` and `skip` of a single table belong to it.
+fn closed[A](query: Select[A]) List[Side] do
+  match query.sides do
+    [side] -> [side with (most: query.most, skipped: query.skipped)]
+    sides -> sides
+  end
+end
+
 # ---- questions as SQL
 
 # More than any table has, as one database cannot leave out rows without a limit.
@@ -690,7 +763,7 @@ pub fn sql[A](query: Select[A]) String do
   end
 end
 
-## The rows, as values of the struct.
+## The rows, as values of the struct. Those of a join are tuples.
 pub fn all[A](query: Select[A], db: Address[Store]) Result[List[A], String] do
   statement, values = ready(query, text_of(query, None, is_joined(query) and wants_json(query, db)?), db)?
   call Query(statement, values) on db

@@ -88,6 +88,7 @@ A key that is a whole number comes from the database. For PostgreSQL that is an 
 | `from(User)` | begins a question: `where`, `order_by`, `order_by_desc`, `limit`, `skip` |
 | `all`, `first`, `count`, `delete_all` | ask it |
 | `grouped(posts, Post.author, ids, db)` | the rows of many others at once, with one statement |
+| `join`, `left_join` | two or three tables at once, as tuples of structs |
 | `sql(query)` | shows what a question does |
 
 - **Notes for a struct:** `@sworm.Table("people")`, `@sworm.Key`, `@sworm.Unique`,
@@ -125,9 +126,28 @@ A wrong name in there is an `Err` from the database.
 
 A Decimal is kept as a text in SQLite, and compared as a number there with about 15 digits.
 
+## Several tables at once
+
+```swarm
+adults = sworm.from(User) |> sworm.where(User.age |> sworm.at_least(18)) |> sworm.order_by(User.name)
+posts = sworm.from(Post) |> sworm.order_by_desc(Post.id)
+
+pairs = sworm.join(adults, posts, User.id, Post.author) |> sworm.all(db)?           # List[(User, Post)]
+everybody = sworm.left_join(adults, posts, User.id, Post.author) |> sworm.all(db)?  # List[(User, Option[Post])]
+```
+
+- **The two fields** have to hold the same type. One of them may be an Option.
+- **What is said about a table counts before the other one is joined**: conditions, and its `limit` and `skip`.
+  So a condition on `posts` in the `left_join` still leaves every adult there. `limit` and `skip`
+  after the join count for all of it.
+- **The order** is that of the first table, and then of the next.
+- **A third table** comes with `join_first` and `left_join_first` if it belongs to the first one, and with
+  `join_second` and `left_join_second` if it belongs to the second, which cannot be an Option there.
+- **For more than that** there is SQL, which can give structs in tuples too:
+  `select a.id as "0.id", b.id as "1?.id" ...`.
+
 ## What there is not
 
-- Joins. `grouped` does what most of them are for, and `sqlite` and `pg` take any SQL.
 - Changes of a table that is there already. Write them as a step for `migrate`.
 - A Decimal with many digits as a value of `where_sql`. About 15 of them count. With fields all of them
   do in PostgreSQL.

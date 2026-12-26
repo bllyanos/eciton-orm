@@ -122,16 +122,16 @@ test "questions" do
     add(db, name, age)
   end
   users = sworm.from(User)
-  assert.equal(users |> sworm.where("age >= ?", 18) |> sworm.order_by("age desc") |> sworm.all(db) |> names, ["eve", "ada"])
-  assert.equal(users |> sworm.where("age > ? or name = ?", (40, "bob")) |> sworm.where("active") |> sworm.order_by("id") |> sworm.all(db) |> names, ["bob", "eve"])
-  assert.equal(users |> sworm.where_in("name", ["joe", "ada", "x"]) |> sworm.order_by("id") |> sworm.all(db) |> names, ["ada", "joe"])
+  assert.equal(users |> sworm.where_sql("age >= ?", 18) |> sworm.order_by_desc(User.age) |> sworm.all(db) |> names, ["eve", "ada"])
+  assert.equal(users |> sworm.where_sql("age > ? or name = ?", (40, "bob")) |> sworm.where_sql("active") |> sworm.order_by(User.id) |> sworm.all(db) |> names, ["bob", "eve"])
+  assert.equal(users |> sworm.where(User.name |> sworm.one_of(["joe", "ada", "x"])) |> sworm.order_by(User.id) |> sworm.all(db) |> names, ["ada", "joe"])
   nobody: List[String] = []
-  assert.equal(users |> sworm.where_in("name", nobody) |> sworm.count(db), Ok(0))
-  assert.equal(users |> sworm.order_by("id") |> sworm.skip(1) |> sworm.limit(2) |> sworm.all(db) |> names, ["bob", "eve"])
+  assert.equal(users |> sworm.where(User.name |> sworm.one_of(nobody)) |> sworm.count(db), Ok(0))
+  assert.equal(users |> sworm.order_by(User.id) |> sworm.skip(1) |> sworm.limit(2) |> sworm.all(db) |> names, ["bob", "eve"])
   assert.equal(users |> sworm.count(db), Ok(4))
-  young = users |> sworm.where("age is null") |> sworm.first(db) |> results.unwrap |> options.unwrap
+  young = users |> sworm.where_sql("age is null") |> sworm.first(db) |> results.unwrap |> options.unwrap
   assert.equal(young.name, "joe")
-  assert.equal(users |> sworm.where("age < ?", 18) |> sworm.delete_all(db), Ok(1))
+  assert.equal(users |> sworm.where_sql("age < ?", 18) |> sworm.delete_all(db), Ok(1))
   assert.is_true(users |> sworm.limit(1) |> sworm.delete_all(db) |> results.is_err)
   assert.equal(users |> sworm.count(db), Ok(3))
 end
@@ -154,10 +154,10 @@ test "columns with other names, and marks that are no places" do
   visit = sworm.insert(db, Visit, NewVisit(created: 5, page: "what?")) |> results.unwrap
   assert.equal(visit, Visit(id: 1, created: 5, page: "what?"))
   assert.equal(sworm.update(db, visit with (created: 6)), Ok(visit with (created: 6)))
-  found = sworm.from(Visit) |> sworm.where("page = 'what?' /* ? */ and created_at = ?", 6) |> sworm.order_by("created_at desc") |> sworm.all(db)
+  found = sworm.from(Visit) |> sworm.where_sql("page = 'what?' /* ? */ and created_at = ?", 6) |> sworm.order_by_sql("created_at desc") |> sworm.all(db)
   assert.equal(found, Ok([visit with (created: 6)]))
-  assert.equal(sworm.from(Visit) |> sworm.where("id = ? or id = ?", 1) |> sworm.count(db), Err("the conditions have 2 places for values, and got 1"))
-  assert.is_true(sworm.from(Visit) |> sworm.where("a ?? ?", 1) |> sworm.sql |> strings.contains("(a ? :v1)"))
+  assert.equal(sworm.from(Visit) |> sworm.where_sql("id = ? or id = ?", 1) |> sworm.count(db), Err("the conditions have 2 places for values, and got 1"))
+  assert.is_true(sworm.from(Visit) |> sworm.where_sql("a ?? ?", 1) |> sworm.sql |> strings.contains("(a ? :v1)"))
 end
 
 test "rows by the rows they belong to" do
@@ -168,7 +168,7 @@ test "rows by the rows they belong to" do
   for (author, title) in [(1, "a"), (2, "b"), (1, "c")] do
     sworm.insert(db, BlogPost, NewPost(author:, title:)) |> results.unwrap
   end
-  groups = sworm.from(BlogPost) |> sworm.order_by("post_id") |> sworm.grouped("author", [1, 2, 3], p -> p.author, db) |> results.unwrap
+  groups = sworm.from(BlogPost) |> sworm.order_by(BlogPost.number) |> sworm.grouped(BlogPost.author, [1, 2, 3], db) |> results.unwrap
   titles = lists.map([1, 2, 3], who -> maps.get(groups, who) |> options.unwrap |> lists.map(p -> p.title))
   assert.equal(titles, [["a", "c"], ["b"], []])
 end
@@ -218,18 +218,71 @@ test "Bytes are values like others" do
   end
   titles = query -> titles_of(query, db)
   posts = sworm.from(BlogPost)
-  assert.equal(posts |> sworm.where("raw = ?", b"\0\xff") |> titles, ["a"])
-  assert.equal(posts |> sworm.where("title <> '?' and raw <> ? and title < ?", (b"b", "c")) |> titles, ["a"])
-  assert.equal(posts |> sworm.where("author = ?", 1) |> sworm.where_in("raw", [b"", b"b"]) |> titles, ["b", "c"])
-  assert.equal(posts |> sworm.where("raw = ?", Some(b"b")) |> sworm.count(db), Ok(1))
-  assert.equal(posts |> sworm.where("raw = ?", b"b") |> sworm.first(db) |> results.unwrap |> options.unwrap |> p_title, "b")
-  assert.equal(posts |> sworm.where("title = ?", "Yg==") |> titles, [])
-  assert.equal(posts |> sworm.where("raw = ?", b"b") |> sworm.delete_all(db), Ok(1))
+  assert.equal(posts |> sworm.where_sql("raw = ?", b"\0\xff") |> titles, ["a"])
+  assert.equal(posts |> sworm.where_sql("title <> '?' and raw <> ? and title < ?", (b"b", "c")) |> titles, ["a"])
+  assert.equal(posts |> sworm.where_sql("author = ?", 1) |> sworm.where(BlogPost.raw |> sworm.one_of([b"", b"b"])) |> titles, ["b", "c"])
+  assert.equal(posts |> sworm.where_sql("raw = ?", Some(b"b")) |> sworm.count(db), Ok(1))
+  assert.equal(posts |> sworm.where_sql("raw = ?", b"b") |> sworm.first(db) |> results.unwrap |> options.unwrap |> p_title, "b")
+  assert.equal(posts |> sworm.where_sql("title = ?", "Yg==") |> titles, [])
+  assert.equal(posts |> sworm.where_sql("raw = ?", b"b") |> sworm.delete_all(db), Ok(1))
   assert.equal(titles(posts), ["a", "c"])
 end
 
 fn titles_of(query: Select[BlogPost], db: Address[Database]) List[String] do
-  query |> sworm.order_by("title") |> sworm.all(db) |> results.unwrap |> lists.map(p -> p.title)
+  query |> sworm.order_by(BlogPost.title) |> sworm.all(db) |> results.unwrap |> lists.map(p -> p.title)
 end
 
 fn p_title(post: BlogPost) String, do: post.title
+
+fn found(db: Address[Database], conditions: List[Condition[User]]) List[String] do
+  sworm.from(User) |> sworm.where(sworm.all_of(conditions)) |> sworm.order_by(User.id) |> sworm.all(db) |> names
+end
+
+test "conditions from fields" do
+  db = ready()
+  for (name, age) in [("ada", Some(36)), ("bob", Some(17)), ("eve_1", Some(52)), ("joe", None)] do
+    add(db, name, age)
+  end
+  bob = sworm.from(User) |> sworm.where(User.name |> sworm.equals("bob")) |> sworm.first(db) |> results.unwrap |> options.unwrap
+  sworm.update(db, bob with (role: Admin, active: false)) |> results.unwrap
+
+  assert.equal(found(db, [User.age |> sworm.more_than(36)]), ["eve_1"])
+  assert.equal(found(db, [User.age |> sworm.at_least(36)]), ["ada", "eve_1"])
+  assert.equal(found(db, [User.age |> sworm.less_than(36)]), ["bob"])
+  assert.equal(found(db, [User.age |> sworm.at_most(36)]), ["ada", "bob"])
+  assert.equal(found(db, [User.age |> sworm.between(17, 36)]), ["ada", "bob"])
+  assert.equal(found(db, [User.age |> sworm.not_equals(36)]), ["bob", "eve_1", "joe"])
+  assert.equal(found(db, [sworm.is_null(User.age)]), ["joe"])
+  assert.equal(found(db, [sworm.is_not_null(User.age), User.active |> sworm.equals(true)]), ["ada", "eve_1"])
+  assert.equal(found(db, [User.role |> sworm.equals(Admin)]), ["bob"])
+  assert.equal(found(db, [User.role |> sworm.one_of([Admin, Member])]) |> lists.length, 4)
+  assert.equal(found(db, [User.name |> sworm.like("%\\_%")]), ["eve_1"])
+  assert.equal(found(db, [User.name |> sworm.like("_o_")]), ["bob", "joe"])
+  assert.equal(found(db, [User.name |> sworm.equals("x' or 1 = 1 --?")]), [])
+  either = sworm.any_of([User.name |> sworm.equals("ada"), User.age |> sworm.more_than(50)])
+  assert.equal(found(db, [either]), ["ada", "eve_1"])
+  # Where a NULL leaves it open, it is not true.
+  assert.equal(found(db, [sworm.none_of([either])]), ["bob", "joe"])
+  assert.equal(found(db, [sworm.none_of([either, sworm.is_null(User.age)])]), ["bob"])
+  assert.equal(found(db, []) |> lists.length, 4)
+  assert.equal(found(db, [sworm.any_of([])]), [])
+  assert.equal(found(db, [sworm.none_of([])]) |> lists.length, 4)
+  # Along with SQL.
+  mixed = sworm.from(User) |> sworm.where(User.age |> sworm.at_least(18)) |> sworm.where_sql("lower(name) = ?", "ada")
+  assert.equal(mixed |> sworm.sql, "select \"id\", \"name\", \"email\", \"age\", \"role\", \"active\" from \"users\" where (\"age\" >= :v1) and (lower(name) = :v2)")
+  assert.equal(mixed |> sworm.count(db), Ok(1))
+  assert.equal(sworm.from(User) |> sworm.limit(0) |> sworm.first(db), Ok(None))
+end
+
+test "a Decimal is a number in a condition" do
+  db = ready()
+  add(db, "ada", None)
+  for price in [Decimal("9.5"), Decimal("10"), Decimal("100.25")] do
+    sworm.insert(db, BlogPost, NewPost(author: 1, title: strings.from(price), price:)) |> results.unwrap
+  end
+  posts = sworm.from(BlogPost) |> sworm.order_by_desc(BlogPost.price)
+  titles: fn(Select[BlogPost]) List[String] = query -> query |> sworm.all(db) |> results.unwrap |> lists.map(p -> p.title)
+  assert.equal(titles(posts), ["100.25", "10", "9.5"])
+  assert.equal(titles(posts |> sworm.where(BlogPost.price |> sworm.at_least(Decimal("9.6")))), ["100.25", "10"])
+  assert.equal(titles(posts |> sworm.where(BlogPost.price |> sworm.one_of([Decimal("9.50"), Decimal("1")]))), ["9.5"])
+end

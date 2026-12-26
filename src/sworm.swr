@@ -16,7 +16,7 @@
 # db = sqlite.open(":memory:")?
 # sworm.create(db, User)?
 # ada = sworm.insert(db, User, NewUser(name: "ada", age: Some(36)))?
-# adults = sworm.from(User) |> sworm.where("age >= ?", 18) |> sworm.order_by("name") |> sworm.all(db)?
+# adults = sworm.from(User) |> sworm.where(User.age |> sworm.at_least(18)) |> sworm.order_by(User.name) |> sworm.all(db)?
 # #|   Ok()
 # #| end
 # ```
@@ -24,13 +24,15 @@
 # For PostgreSQL only the first line is another one, with the package `swarm-pg`:
 # `db = pg.connect("postgres://app:secret@localhost/shop")?`.
 #
-# Conditions are SQL, and values go in its places, so nobody can break out of them. Everything
-# takes the address of a database, and that of a transaction is one too.
+# Conditions are made from fields, so the compiler finds a wrong name or a value that does not fit.
+# `where_sql` takes SQL instead. Values always go in places, so nobody can break out of them.
+# Everything takes the address of a database, and that of a transaction is one too.
 
 import bytes
 import json
 import lists
 import maps
+import math
 import options
 import reflection
 import regex
@@ -68,14 +70,44 @@ pub annotation References(to: String)
 
 ## A question to a table, which nobody has asked yet. `from` begins one.
 pub struct Select[A] do
-  of: Type[A]
-  conditions: List[String]
-  values: List[Json]
+  # One for each table.
+  sides: List[Side]
+  most: Option[Int] = None
+  skipped: Int = 0
+  # What cannot be asked. Whoever asks gets it as an Err.
+  wrong: Option[String] = None
+end
+
+struct Side do
+  table: String
+  columns: List[Column]
+  conditions: List[Piece] = []
+  order: List[Order] = []
+  # Of this table alone, before others are joined to it.
+  most: Option[Int] = None
+  skipped: Int = 0
+  on: Option[On] = None
+end
+
+# How a table is joined to one before it.
+struct On do
+  own: String
+  side: Int
+  its: String
+  can_miss: Bool
+end
+
+type Order =
+  # A column, and whether it has a Decimal.
+  | By(column: (String, Bool), is_down: Bool)
+  | BySql(text: String)
+
+# SQL with a `?` for each of its values.
+struct Piece do
+  sql: String
+  values: List[Json] = []
   # For each value, whether it is Bytes. As Json they are a text.
-  are_bytes: List[Bool]
-  order: List[String]
-  most: Option[Int]
-  skipped: Int
+  are_bytes: List[Bool] = []
 end
 
 # ---- what a struct says about its table
@@ -84,6 +116,8 @@ struct Column do
   name: String
   # What the database gives it back as, so it finds its field.
   label: String
+  # The same where a value comes from the database as JSON, as with Postgres.
+  json_label: String
   field: reflection.Field
 end
 
@@ -105,7 +139,7 @@ end
 fn columns[A](of: Type[A]) List[Column] do
   reflection.fields(of) |> lists.map(field -> do
     label = options.unwrap_or(reflection.note(field, sqlite.Name), field.name)
-    Column(name: options.unwrap_or(reflection.note(field, Name), label), label:, field:)
+    Column(name: options.unwrap_or(reflection.note(field, Name), label), label:, json_label: options.unwrap_or(reflection.note(field, json.Name), label), field:)
   end)
 end
 
@@ -311,23 +345,53 @@ end
 # ---- many rows
 
 ## All rows of a table, until something narrows it down.
-pub fn from[A](of: Type[A]) Select[A], do: Select(of:, conditions: [], values: [], are_bytes: [], order: [], most: None, skipped: 0)
+pub fn from[A](of: Type[A]) Select[A], do: Select(sides: [Side(table: table(of), columns: columns(of))])
 
-## Only the rows for which this is true. The condition is SQL without values.
-pub fn where[A](query: Select[A], condition: String) Select[A] do
-  query with (conditions: query.conditions + [condition])
+## Something that is true for some rows. It comes from a field and one of these functions, which go
+## into `where`:
+##
+## | | |
+## | --- | --- |
+## | `User.name \|> equals("ada")` | the same value. `not_equals` is true for a NULL too |
+## | `User.age \|> more_than(18)` | and `at_least`, `less_than`, `at_most`, `between(18, 65)` |
+## | `User.id \|> one_of([1, 2])` | one of these values |
+## | `User.name \|> like("a%")` | `%` stands for any text, and `_` for one character |
+## | `is_null(User.age)` | and `is_not_null` |
+## | `any_of([one, other])` | and `all_of`, `none_of` |
+pub struct Condition[A] do
+  text: Piece
 end
 
-## Only the rows for which this is true. Values go in the places of the condition: a tuple or a
-## list fills every `?` in its order, and one value fills the only one. A `??` is a `?` of the
-## database, as Postgres has it for `jsonb`.
-pub fn where[A, V](query: Select[A], condition: String, values: V) Select[A] do
+## Only the rows for which this is true. Several of them all have to be.
+pub fn where[A](query: Select[A], condition: Condition[A]) Select[A] do
+  narrowed(query, condition.text)
+end
+
+## The same with SQL, for what the functions here do not have.
+pub fn where_sql[A](query: Select[A], condition: String) Select[A], do: narrowed(query, Piece(sql: condition))
+
+## SQL with values, which go in the places of the condition: a tuple or a list fills every `?` in its
+## order, and one value fills the only one. A `??` is a `?` of the database, as Postgres has it for
+## `jsonb`.
+pub fn where_sql[A, V](query: Select[A], condition: String, values: V) Select[A] do
   more = match json.from(values) do
     Array(items) -> items
     one -> [one]
   end
   are_bytes = lists.map(kinds(reflection.name(V), more), kind -> kind == "Bytes" or kind == "Option[Bytes]")
-  query with (conditions: query.conditions + [condition], values: query.values + more, are_bytes: query.are_bytes + are_bytes)
+  narrowed(query, Piece(sql: condition, values: more, are_bytes:))
+end
+
+fn narrowed[A](query: Select[A], text: Piece) Select[A] do
+  changed(query, side -> side with (conditions: side.conditions + [text]))
+end
+
+# Conditions and orders belong to one table, and come before it is joined.
+fn changed[A](query: Select[A], f: fn(Side) Side) Select[A] do
+  match query.sides do
+    [side] -> query with (sides: [f(side)])
+    _ -> query with (wrong: Some("conditions and the order of a table come before it is joined to another one"))
+  end
 end
 
 # The type of each of these values: `(Int, Bytes)` has one for each, and `List[Bytes]` the same for all.
@@ -354,26 +418,9 @@ fn kinds(name: String, values: List[Json]) List[String] do
   done + [last]
 end
 
-# A question as this database needs it. A text is never the same as Bytes in SQLite, so there they
-# go as a text in hex, and the statement makes Bytes of it. Postgres knows what a place is for.
-fn fitted[A](query: Select[A], db: Address[Store]) Result[Select[A], String] do
-  if not lists.any(query.are_bytes, is -> is) or dialect_of(db)? == Postgres do
-    return Ok(query)
-  end
-  parts = query.conditions |> lists.map(c -> "(#{c})") |> lists.join(" and ") |> parts_of
-  values = lists.enumerate(query.values) |> lists.map(one -> do
-    i, value = one
-    match value do
-      Text(text) when lists.get(query.are_bytes, i) == Some(true) -> Text(bytes.from_base64(text) |> results.unwrap |> bytes.to_hex)
-      _ -> value
-    end
-  end)
-  Ok(query with (conditions: [lists.join(in_hex(parts, query.are_bytes), "")], values:))
-end
-
 fn in_hex(parts: List[String], are_bytes: List[Bool]) List[String]
 fn in_hex([], _), do: []
-fn in_hex(["?" | more], [true | rest]), do: ["unhex(?)" | in_hex(more, rest)]
+fn in_hex(["?" | more], [true | rest]), do: ["unhex(", "?", ")"] + in_hex(more, rest)
 fn in_hex(["?" | more], [_ | rest]), do: ["?" | in_hex(more, rest)]
 fn in_hex([part | more], are_bytes), do: [part | in_hex(more, are_bytes)]
 
@@ -383,10 +430,7 @@ TOKEN = "(?s:'(?:[^']|'')*'|\"[^\"]*\"|--[^\n]*|/\\*.*?\\*/|\\?\\?|[^'\"?/-]+|.)
 fn parts_of(sql: String) List[String], do: regex.find_all(sql, TOKEN) |> lists.map(m -> m.text)
 
 # Every `?` gets a name, which both databases know, in the order of the values.
-fn with_names(sql: String) (String, Int) do
-  parts = parts_of(sql)
-  (lists.join(numbered(parts, 1), ""), parts |> lists.filter(p -> p == "?") |> lists.length)
-end
+fn with_names(sql: String) String, do: parts_of(sql) |> numbered(1) |> lists.join("")
 
 fn numbered(parts: List[String], next_one: Int) List[String]
 fn numbered([], _), do: []
@@ -394,18 +438,100 @@ fn numbered(["?" | more], n), do: [":v#{n}" | numbered(more, n + 1)]
 fn numbered(["??" | more], n), do: ["?" | numbered(more, n)]
 fn numbered([part | more], n), do: [part | numbered(more, n)]
 
-## Only the rows whose column has one of these values. With no values, there are no rows.
-pub fn where_in[A, V](query: Select[A], column: String, values: List[V]) Select[A] do
+## The rows where this field has this value. For those without a value there is `is_null`.
+pub fn equals[A, B](field: FieldOf[A, B], value: B) Condition[A], do: compared(field, "=", value)
+
+## The rows where it has another value, or none at all.
+pub fn not_equals[A, B](field: FieldOf[A, B], value: B) Condition[A], do: compared(field, "is distinct from", value)
+
+pub fn more_than[A, B](field: FieldOf[A, B], value: B) Condition[A], do: compared(field, ">", value)
+pub fn at_least[A, B](field: FieldOf[A, B], value: B) Condition[A], do: compared(field, ">=", value)
+pub fn less_than[A, B](field: FieldOf[A, B], value: B) Condition[A], do: compared(field, "<", value)
+pub fn at_most[A, B](field: FieldOf[A, B], value: B) Condition[A], do: compared(field, "<=", value)
+
+## From the first to the last value, both of them included.
+pub fn between[A, B](field: FieldOf[A, B], lowest: B, highest: B) Condition[A], do: all_of([at_least(field, lowest), at_most(field, highest)])
+
+## The rows where the field has one of these values. With no values, there are no rows.
+pub fn one_of[A, B](field: FieldOf[A, B], values: List[B]) Condition[A] do
   if lists.is_empty(values) do
-    return where(query, "1 = 0")
+    return Condition(text: Piece(sql: "1 = 0"))
   end
-  places = values |> lists.map(_ -> "?") |> lists.join(", ")
-  where(query, "#{quoted(column)} in (#{places})", values)
+  places = lists.map(values, _ -> place_for(reflection.name(B))) |> lists.join(", ")
+  Condition(text: Piece(
+    sql: "#{to_compare(column_of(field), reflection.name(B))} in (#{places})",
+    values: lists.map(values, as_value),
+    are_bytes: lists.map(values, _ -> reflection.name(B) == "Bytes"),
+  ))
 end
 
-## The order of the rows, like `"name"` or `"created desc, id"`. A second one counts where the
-## first finds no difference.
-pub fn order_by[A](query: Select[A], order: String) Select[A], do: query with (order: query.order + [order])
+## A text that looks like this: `%` stands for any text, `_` for one character, and `\\` before one of
+## them for itself. SQLite takes `a` and `A` for the same here, and Postgres does not.
+pub fn like[A](field: FieldOf[A, String], pattern: String) Condition[A] do
+  Condition(text: Piece(sql: "#{quoted(column_of(field))} like ? escape '\\'", values: [Text(pattern)], are_bytes: [false]))
+end
+
+## The rows where the field has no value.
+pub fn is_null[A, B](field: FieldOf[A, B]) Condition[A], do: Condition(text: Piece(sql: quoted(column_of(field)) + " is null"))
+
+pub fn is_not_null[A, B](field: FieldOf[A, B]) Condition[A], do: Condition(text: Piece(sql: quoted(column_of(field)) + " is not null"))
+
+## All of these are true. If there are none, that is so for every row.
+pub fn all_of[A](conditions: List[Condition[A]]) Condition[A], do: Condition(text: together(lists.map(conditions, c -> c.text), "and", "1 = 1"))
+
+## At least one of these is true. If there are none, that is so for no row.
+pub fn any_of[A](conditions: List[Condition[A]]) Condition[A], do: Condition(text: together(lists.map(conditions, c -> c.text), "or", "1 = 0"))
+
+## None of these is true: they are false, or a NULL leaves it open.
+pub fn none_of[A](conditions: List[Condition[A]]) Condition[A] do
+  any = any_of(conditions).text
+  Condition(text: any with (sql: "(#{any.sql}) is not true"))
+end
+
+fn compared[A, B](field: FieldOf[A, B], sign: String, value: B) Condition[A] do
+  kind = reflection.name(B)
+  sql = "#{to_compare(column_of(field), kind)} #{sign} #{place_for(kind)}"
+  Condition(text: Piece(sql:, values: [as_value(value)], are_bytes: [kind == "Bytes"]))
+end
+
+fn column_of[A, B](field: FieldOf[A, B]) String do
+  options.unwrap_or(reflection.note(field, Name), options.unwrap_or(reflection.note(field, sqlite.Name), field.name))
+end
+
+# A Decimal is a text in SQLite, and as one `9` is more than `10`. As Json it would lose digits.
+fn to_compare(column: String, kind: String) String, do: if kind == "Decimal" do "cast(#{quoted(column)} as numeric)" else quoted(column) end
+fn place_for(kind: String) String, do: if kind == "Decimal" do "cast(? as numeric)" else "?" end
+fn as_value[B](value: B) Json, do: if reflection.name(B) == "Decimal" do Text(strings.from(value)) else json.from(value) end
+
+fn together(texts: List[Piece], word: String, nothing: String) Piece do
+  match texts do
+    [] -> Piece(sql: nothing)
+    [one] -> one
+    _ -> texts |> lists.map(t -> t with (sql: "(#{t.sql})")) |> glued(" #{word} ")
+  end
+end
+
+fn glued(texts: List[Piece], between: String) Piece do
+  Piece(
+    sql: lists.map(texts, t -> t.sql) |> lists.join(between),
+    values: lists.map(texts, t -> t.values) |> flat,
+    are_bytes: lists.map(texts, t -> t.are_bytes) |> flat,
+  )
+end
+
+## The rows in the order of a field, from the smallest value. A second one counts where the
+## first finds no difference. Rows without a value come first with SQLite, and last with Postgres.
+pub fn order_by[A, B](query: Select[A], field: FieldOf[A, B]) Select[A], do: ordered(query, By(order_of(field), false))
+
+## The same from the largest value.
+pub fn order_by_desc[A, B](query: Select[A], field: FieldOf[A, B]) Select[A], do: ordered(query, By(order_of(field), true))
+
+## An order in SQL, like `"lower(name), id desc"`.
+pub fn order_by_sql[A](query: Select[A], order: String) Select[A], do: ordered(query, BySql(order))
+
+fn ordered[A](query: Select[A], order: Order) Select[A], do: changed(query, side -> side with (order: side.order + [order]))
+
+fn order_of[A, B](field: FieldOf[A, B]) (String, Bool), do: (column_of(field), reflection.name(B) == "Decimal")
 
 ## At most so many rows.
 pub fn limit[A](query: Select[A], count: Int) Select[A], do: query with (most: Some(count))
@@ -413,77 +539,201 @@ pub fn limit[A](query: Select[A], count: Int) Select[A], do: query with (most: S
 ## Leaves out so many rows at the start.
 pub fn skip[A](query: Select[A], count: Int) Select[A], do: query with (skipped: count)
 
-fn conditions[A](query: Select[A]) String do
-  if lists.is_empty(query.conditions) do
-    return ""
-  end
-  text, _ = query.conditions |> lists.map(c -> "(#{c})") |> lists.join(" and ") |> with_names
-  " where " + text
-end
+fn flat[A](all: List[List[A]]) List[A], do: lists.reduce(all, [], (so_far, some) -> so_far + some)
 
-# The values by their names. As many as there are places, or one of them would be NULL silently.
-fn given[A](query: Select[A]) Result[Map[String, Json], String] do
-  _, marks = query.conditions |> lists.join(" ") |> with_names
-  if marks != lists.length(query.values) do
-    return Err("the conditions have #{marks} places for values, and got #{lists.length(query.values)}")
-  end
-  Ok(lists.enumerate(query.values) |> lists.map(one -> do
-    i, value = one
-    ("v#{i + 1}", value)
-  end) |> maps.from)
-end
+# ---- questions as SQL
 
 # More than any table has, as one database cannot leave out rows without a limit.
 EVERYTHING = 9_223_372_036_854_775_807
 
-fn rest[A](query: Select[A]) String do
-  order = if lists.is_empty(query.order) do "" else " order by " + lists.join(query.order, ", ") end
-  cut = match (query.most, query.skipped) do
+fn cut_off(most: Option[Int], skipped: Int) String do
+  match (most, skipped) do
     (None, 0) -> ""
-    (most, skipped) -> " limit #{options.unwrap_or(most, EVERYTHING)} offset #{skipped}"
+    _ -> " limit #{options.unwrap_or(most, EVERYTHING)} offset #{skipped}"
   end
-  conditions(query) + order + cut
+end
+
+fn conditions(side: Side) Piece do
+  if lists.is_empty(side.conditions) do
+    return Piece(sql: "")
+  end
+  all = side.conditions |> lists.map(c -> c with (sql: "(#{c.sql})")) |> glued(" and ")
+  all with (sql: " where " + all.sql)
+end
+
+fn in_order(side: Side) String do
+  if lists.is_empty(side.order) do "" else " order by " + lists.join(lists.map(side.order, order -> order_text(order, "")), ", ") end
+end
+
+fn order_text(order: Order, before: String) String do
+  match order do
+    BySql(text) -> text
+    By((column, is_number), is_down) -> do
+      name = before + quoted(column)
+      (if is_number do "cast(#{name} as numeric)" else name end) + (if is_down do " desc" else "" end)
+    end
+  end
+end
+
+# What a whole question is about: the rows, or each with the value of a column before it.
+fn text_of[A](query: Select[A], keyed: Option[String], is_json: Bool) Piece do
+  match query.sides do
+    [side] -> do
+      listed = match keyed do
+        Some(column) -> "#{quoted(column)} as \"0\", #{listed_as(side, "", "1.", is_json)}"
+        None -> listed_as(side, "", "", is_json)
+      end
+      where = conditions(side)
+      where with (sql: "select #{listed} from #{quoted(side.table)}#{where.sql}#{in_order(side)}#{cut_off(query.most, query.skipped)}")
+    end
+    sides -> do
+      all = lists.enumerate(sides)
+      listed = lists.map(all, one -> do
+        i, side = one
+        listed_as(side, letter(i) + ".", if can_miss(side) do "#{i}?." else "#{i}." end, is_json)
+      end) |> lists.join(", ")
+      order = lists.map(all, one -> do
+        i, side = one
+        outer_order(side, letter(i) + ".")
+      end) |> flat |> lists.join(", ")
+      from = lists.map(all, one -> do
+        i, side = one
+        source(side, letter(i))
+      end) |> glued("")
+      from with (sql: "select #{listed} from #{from.sql}#{if order == "" do "" else " order by " + order end}#{cut_off(query.most, query.skipped)}")
+    end
+  end
+end
+
+fn letter(i: Int) String, do: options.unwrap(lists.get(["a", "b", "c"], i))
+
+fn can_miss(side: Side) Bool do
+  match side.on do
+    Some(on) -> on.can_miss
+    None -> false
+  end
+end
+
+RANK = "\"sworm rank\""
+
+fn is_sql(order: Order) Bool do
+  match order do
+    BySql(_) -> true
+    By(_, _) -> false
+  end
+end
+
+fn outer_order(side: Side, before: String) List[String] do
+  if lists.any(side.order, is_sql) do [before + RANK] else lists.map(side.order, order -> order_text(order, before)) end
+end
+
+# One table of a join. SQL that somebody wrote knows its columns by their own names, so it stands inside.
+fn source(side: Side, name: String) Piece do
+  rank = if lists.any(side.order, is_sql) do ", rank() over (#{strings.trim(in_order(side))}) as #{RANK}" else "" end
+  cut = cut_off(side.most, side.skipped)
+  where = conditions(side)
+  inside = if rank == "" and cut == "" and where.sql == "" do
+    quoted(side.table)
+  else
+    "(select *#{rank} from #{quoted(side.table)}#{where.sql}#{if cut == "" do "" else in_order(side) + cut end})"
+  end
+  where with (sql: match side.on do
+    None -> "#{inside} #{name}"
+    Some(on) -> "#{if on.can_miss do " left join " else " join " end}#{inside} #{name} on #{name}.#{quoted(on.own)} = #{letter(on.side)}.#{quoted(on.its)}"
+  end)
+end
+
+fn listed_as(side: Side, before: String, part: String, is_json: Bool) String do
+  side.columns |> lists.map(c -> do
+    label = part + if is_json do c.json_label else c.label end
+    if c.name == label do before + quoted(c.name) else "#{before}#{quoted(c.name)} as #{quoted(label)}" end
+  end) |> lists.join(", ")
+end
+
+# Whether fields inside of a tuple are called as in JSON. Only asks if that makes a difference.
+fn wants_json[A](query: Select[A], db: Address[Store]) Result[Bool, String] do
+  makes_one = lists.any(query.sides, side -> lists.any(side.columns, c -> c.label != c.json_label))
+  if makes_one do Ok(dialect_of(db)? == Postgres) else Ok(false) end
+end
+
+# A statement as this database needs it. A text is never the same as Bytes in SQLite, so there they
+# go as a text in hex, and the statement makes Bytes of it. Postgres knows what a place is for.
+fn ready[A](query: Select[A], text: Piece, db: Address[Store]) Result[(String, Map[String, Json]), String] do
+  match query.wrong do
+    Some(why) -> return Err(why)
+    None -> None
+  end
+  parts = parts_of(text.sql)
+  places = lists.filter(parts, p -> p == "?") |> lists.length
+  # One without a value would be NULL silently.
+  if places != lists.length(text.values) do
+    return Err("the conditions have #{places} places for values, and got #{lists.length(text.values)}")
+  end
+  is_hex = lists.any(text.are_bytes, is -> is) and dialect_of(db)? == SQLite
+  values = lists.enumerate(text.values) |> lists.map(one -> do
+    i, value = one
+    value = match value do
+      Text(raw) when is_hex and lists.get(text.are_bytes, i) == Some(true) -> Text(bytes.from_base64(raw) |> results.unwrap |> bytes.to_hex)
+      _ -> value
+    end
+    ("v#{i + 1}", value)
+  end) |> maps.from
+  parts = if is_hex do in_hex(parts, text.are_bytes) else parts end
+  Ok((numbered(parts, 1) |> lists.join(""), values))
 end
 
 ## The SQL of a question, to see what it does.
-pub fn sql[A](query: Select[A]) String, do: "select #{listed_of(query.of)} from #{quoted(table(query.of))}#{rest(query)}"
+pub fn sql[A](query: Select[A]) String do
+  match query.wrong do
+    Some(why) -> "-- " + why
+    None -> with_names(text_of(query, None, false).sql)
+  end
+end
 
 ## The rows, as values of the struct.
 pub fn all[A](query: Select[A], db: Address[Store]) Result[List[A], String] do
-  query = fitted(query, db)?
-  call Query(sql(query), given(query)?) on db
+  statement, values = ready(query, text_of(query, None, is_joined(query) and wants_json(query, db)?), db)?
+  call Query(statement, values) on db
 end
+
+fn is_joined[A](query: Select[A]) Bool, do: lists.length(query.sides) > 1
 
 ## The first row, if there is any.
 pub fn first[A](query: Select[A], db: Address[Store]) Result[Option[A], String] do
-  query = fitted(query, db)?
-  call First(sql(limit(query, 1)), given(query)?) on db
+  # `limit(0)` leaves nothing to be the first.
+  Ok(lists.first(query |> limit(math.min(options.unwrap_or(query.most, 1), 1)) |> all(db)?))
 end
 
 ## How many rows there are.
 pub fn count[A](query: Select[A], db: Address[Store]) Result[Int, String] do
-  query = fitted(query, db)?
-  number: Option[Int] = call First("select count(*) from (#{sql(query)}) as found", given(query)?) on db?
+  text = text_of(query, None, false)
+  statement, values = ready(query, text with (sql: "select count(*) from (#{text.sql}) as found"), db)?
+  number: Option[Int] = call First(statement, values) on db?
   Ok(options.unwrap_or(number, 0))
 end
 
 ## Takes all of these rows away, and says how many there were.
 pub fn delete_all[A](query: Select[A], db: Address[Store]) Result[Int, String] do
-  if options.is_some(query.most) or query.skipped > 0 do
-    return Err("`limit` and `skip` do not work with `delete_all`")
+  match query.sides do
+    [side] when query.most == None and query.skipped == 0 -> do
+      where = conditions(side)
+      statement, values = ready(query, where with (sql: "delete from #{quoted(side.table)}#{where.sql}"), db)?
+      call Run(statement, values) on db
+    end
+    _ -> Err("`limit`, `skip` and joins do not work with `delete_all`")
   end
-  query = fitted(query, db)?
-  call Run("delete from #{quoted(table(query.of))}#{conditions(query)}", given(query)?) on db
 end
 
 ## The rows that belong to each of these keys, with a single question for all of them:
-## `sworm.from(Post) |> sworm.grouped("author", ids, post -> post.author, db)`. A key without
-## rows has an empty list.
-pub fn grouped[A, K](query: Select[A], column: String, keys: List[K], key_of: fn(A) K, db: Address[Store]) Result[Map[K, List[A]], String] do
+## `sworm.from(Post) |> sworm.grouped(Post.author, ids, db)`. A key without rows has an empty list.
+pub fn grouped[A, K](query: Select[A], field: FieldOf[A, K], keys: List[K], db: Address[Store]) Result[Map[K, List[A]], String] do
   empty: Map[K, List[A]] = lists.map(keys, k -> (k, [])) |> maps.from
-  rows = query |> where_in(column, keys) |> all(db)?
-  Ok(lists.reduce(rows, empty, (groups, row) -> do
-    k = key_of(row)
-    maps.put(groups, k, options.unwrap_or(maps.get(groups, k), []) + [row])
+  query = where(query, one_of(field, keys))
+  statement, values = ready(query, text_of(query, Some(column_of(field)), wants_json(query, db)?), db)?
+  rows: List[(K, A)] = call Query(statement, values) on db?
+  # From the end, as adding at the front of a list is quick.
+  Ok(lists.reverse(rows) |> lists.reduce(empty, (groups, both) -> do
+    k, row = both
+    maps.put(groups, k, [row | options.unwrap_or(maps.get(groups, k), [])])
   end))
 end

@@ -1,6 +1,6 @@
 # sworm
 
-An experimental ORM for [swarm](https://github.com/bllyanos/swarmlang) and SQLite. Structs are tables, and
+An experimental ORM for [swarm](https://github.com/bllyanos/swarmlang), with SQLite and PostgreSQL. Structs are tables, and
 rows are values of them. Everything can still change.
 
 ```sh
@@ -48,6 +48,33 @@ fn main() do
 end
 ```
 
+## With PostgreSQL
+
+Everything works the same with the pool of [swarm-pg](https://github.com/bllyanos/swarm-pg):
+
+```sh
+swarm add git@github.com:bllyanos/swarm-pg.git
+```
+
+```swarm
+db = pg.connect("postgres://app:secret@localhost/shop")?
+sworm.create(db, User)?
+```
+
+sworm itself does not need that package, so whoever only uses SQLite does not get it.
+
+| A field | SQLite | PostgreSQL |
+| --- | --- | --- |
+| `Int` | `integer` | `bigint` |
+| `Float` | `real` | `double precision` |
+| `Bool` | `integer` | `boolean` |
+| `Decimal` | `text` | `numeric` |
+| `String` | `text` | `text` |
+| `Bytes` | `blob` | not yet, see swarm-pg |
+| `List[Int]` | | `bigint[]` |
+
+A key that is a whole number comes from the database. For PostgreSQL that is an identity.
+
 ## What there is
 
 | | |
@@ -64,21 +91,26 @@ end
 | `sql(query)` | shows what a question does |
 
 - **Notes for a struct:** `@sworm.Table("people")`, `@sworm.Key`, `@sworm.Unique`,
-  `@sworm.References("users(id)")`, and `@sqlite.Name("created_at")` for the name of a column.
-- **Conditions are SQL**, and values go in the places of it, never into the text.
-- **Transactions** are those of `sqlite`: hand `tx` over instead of `db`.
+  `@sworm.References("users(id)")`, and `@sworm.Name("created_at")` for the name of a column.
+- **Conditions are SQL**, and values go in the places of it, never into the text. A place is
+  a `?` with both databases, and `??` is the `?` that PostgreSQL has for `jsonb`.
+- **Transactions** are those of `sqlite` and `pg`: hand `tx` over instead of `db`.
+- **A step of `migrate` counts as a whole or not at all.** If one fails, those before it stay. In a
+  transaction, `pg.transaction(db, tx -> sworm.migrate(tx, steps))`, all of them count together.
 
 ## What there is not
 
-- Checks of conditions when the program compiles. A wrong column is an `Err` from SQLite.
-- Joins. `grouped` does what most of them are for, and `sqlite` takes any SQL.
+- Checks of conditions when the program compiles. A wrong column is an `Err` from the database.
+- Joins. `grouped` does what most of them are for, and `sqlite` and `pg` take any SQL.
 - Changes of a table that is there already. Write them as a step for `migrate`.
-- A Decimal or Bytes as the value of a condition. A Decimal stands in the database as a text.
+- Bytes as the value of a condition. A Decimal works there with PostgreSQL, up to about 15 digits. In
+  SQLite it is kept as a text.
 
 ## Working on it
 
 ```sh
-swarm test
+swarm test       # with SQLite
+./test.sh        # and with a PostgreSQL in Docker too
 ```
 
-A version is a tag: `git tag v0.2.0`, with the same number in `swarm.toml`.
+A version is a tag: `git tag v0.3.0`, with the same number in `swarm.toml`.

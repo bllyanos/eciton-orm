@@ -1,0 +1,187 @@
+# The same as `tests/sworm_test.swr`, with PostgreSQL. `./test.sh` starts one, and nobody else uses
+# it, as these make and drop tables.
+
+import assert
+import lists
+import maps
+import options
+import pg
+import results
+import strings
+import sworm
+import system
+
+fn open() Address[Pool] do
+  match system.env("PG_PLACE") do
+    Some(place) -> results.unwrap(pg.connect("postgres://postgres:secret@#{place}?pool=2"))
+    None -> panic("these tests are started by ./test.sh")
+  end
+end
+
+type Role =
+  | Admin
+  | Member
+
+struct User do
+  id: Int
+  name: String
+  @sworm.Unique
+  email: String
+  age: Option[Int]
+  role: Role
+  active: Bool = true
+  tags: List[String]
+end
+
+struct NewUser do
+  name: String
+  email: String
+  age: Option[Int]
+  role: Role = Member
+  tags: List[String] = []
+end
+
+@sworm.Table("articles")
+struct BlogPost do
+  @sworm.Key
+  @sworm.Name("post_id")
+  number: Int
+  @sworm.References("users(id)")
+  author: Int
+  title: String
+  price: Decimal
+  score: Float = 0.5
+end
+
+struct NewPost do
+  author: Int
+  title: String
+  price: Decimal = Decimal("12345678901234567890.10")
+end
+
+struct Word do
+  text: String
+end
+
+struct Setting do
+  @sworm.Key
+  name: String
+  value: String
+end
+
+fn ready() Address[Pool] do
+  db = open()
+  call Run("drop table if exists users, articles, words, settings, sworm_steps cascade") on db |> results.unwrap
+  sworm.create(db, User) |> results.unwrap
+  sworm.create(db, BlogPost) |> results.unwrap
+  db
+end
+
+fn add(db: Address[Pool], name: String, age: Option[Int]) User do
+  sworm.insert(db, User, NewUser(name:, email: name + "@example.com", age:)) |> results.unwrap
+end
+
+fn names(users: Result[List[User], String]) List[String], do: users |> results.unwrap |> lists.map(u -> u.name)
+
+test "tables come from structs" do
+  db = ready()
+  # A second time changes nothing.
+  assert.equal(sworm.create(db, User), Ok())
+  sql = "select column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '') || is_identity from information_schema.columns where table_name = $1 order by ordinal_position"
+  users: Result[List[String], String] = call Query(sql, "users") on db
+  assert.equal(users, Ok(["id bigint NO YES", "name text NO NO", "email text NO NO", "age bigint YES NO", "role text NO NO", "active boolean NO trueNO", "tags ARRAY NO NO"]))
+  posts: Result[List[String], String] = call Query(sql, "articles") on db
+  assert.equal(posts, Ok(["post_id bigint NO YES", "author bigint NO NO", "title text NO NO", "price numeric NO NO", "score double precision NO 0.5NO"]))
+end
+
+test "a row goes in and comes out" do
+  db = ready()
+  ada = add(db, "ada", Some(36))
+  assert.equal(ada, User(id: 1, name: "ada", email: "ada@example.com", age: Some(36), role: Member, tags: []))
+  assert.equal(sworm.find(db, User, 1), Ok(Some(ada)))
+  assert.equal(sworm.find(db, User, 2), Ok(None))
+
+  older = ada with (age: None, role: Admin, active: false, tags: ["a", "b, c"])
+  assert.equal(sworm.update(db, older), Ok(older))
+  assert.equal(sworm.find(db, User, 1), Ok(Some(older)))
+  assert.is_true(results.unwrap_err(sworm.update(db, ada with (id: 9))) |> strings.contains("no row in users"))
+
+  assert.equal(sworm.delete(db, User, 1), Ok(true))
+  assert.equal(sworm.delete(db, User, 1), Ok(false))
+end
+
+test "other keys and names" do
+  db = ready()
+  add(db, "ada", None)
+  post = sworm.insert(db, BlogPost, NewPost(author: 1, title: "x'); drop table users; --")) |> results.unwrap
+  assert.equal(post, BlogPost(number: 1, author: 1, title: "x'); drop table users; --", price: Decimal("12345678901234567890.10"), score: 0.5))
+  assert.equal(sworm.update(db, post with (title: "new")), Ok(post with (title: "new")))
+  assert.equal(sworm.find(db, BlogPost, 1), Ok(Some(post with (title: "new"))))
+  stranger: Result[BlogPost, String] = sworm.insert(db, BlogPost, NewPost(author: 9, title: "x"))
+  assert.equal(pg.code(results.unwrap_err(stranger)), Some("23503"))
+
+  sworm.create(db, Setting) |> results.unwrap
+  color = Setting(name: "color", value: "green")
+  assert.equal(sworm.insert(db, Setting, color), Ok(color))
+  assert.equal(sworm.find(db, Setting, "color"), Ok(Some(color)))
+end
+
+test "questions" do
+  db = ready()
+  for (name, age) in [("ada", Some(36)), ("bob", Some(17)), ("eve", Some(52)), ("joe", None)] do
+    add(db, name, age)
+  end
+  users = sworm.from(User)
+  assert.equal(users |> sworm.where("age >= ?", 18) |> sworm.order_by("age desc") |> sworm.all(db) |> names, ["eve", "ada"])
+  assert.equal(users |> sworm.where("age > ? or name = ?", (40, "bob")) |> sworm.where("active") |> sworm.order_by("id") |> sworm.all(db) |> names, ["bob", "eve"])
+  assert.equal(users |> sworm.where_in("name", ["joe", "ada", "x"]) |> sworm.order_by("id") |> sworm.all(db) |> names, ["ada", "joe"])
+  nobody: List[String] = []
+  assert.equal(users |> sworm.where_in("name", nobody) |> sworm.count(db), Ok(0))
+  assert.equal(users |> sworm.order_by("id") |> sworm.skip(1) |> sworm.limit(2) |> sworm.all(db) |> names, ["bob", "eve"])
+  assert.equal(users |> sworm.order_by("id") |> sworm.skip(3) |> sworm.all(db) |> names, ["joe"])
+  assert.equal(users |> sworm.where("jsonb_build_object(name, 1) ?? ?", "bob") |> sworm.all(db) |> names, ["bob"])
+  young = users |> sworm.where("age is null") |> sworm.first(db) |> results.unwrap |> options.unwrap
+  assert.equal(young.name, "joe")
+  assert.equal(users |> sworm.where("age < ?", 18) |> sworm.delete_all(db), Ok(1))
+  assert.equal(users |> sworm.count(db), Ok(3))
+end
+
+test "rows by the rows they belong to" do
+  db = ready()
+  for name in ["ada", "bob"] do
+    add(db, name, None)
+  end
+  for (author, title) in [(1, "a"), (2, "b"), (1, "c")] do
+    sworm.insert(db, BlogPost, NewPost(author:, title:)) |> results.unwrap
+  end
+  groups = sworm.from(BlogPost) |> sworm.order_by("post_id") |> sworm.grouped("author", [1, 2, 3], p -> p.author, db) |> results.unwrap
+  titles = lists.map([1, 2, 3], who -> maps.get(groups, who) |> options.unwrap |> lists.map(p -> p.title))
+  assert.equal(titles, [["a", "c"], ["b"], []])
+end
+
+test "a transaction is a database too" do
+  db = ready()
+  failed: Result[User, String] = pg.transaction(db, tx -> do
+    sworm.insert(tx, User, NewUser(name: "ada", email: "a", age: None))?
+    sworm.insert(tx, User, NewUser(name: "bob", email: "a", age: None))
+  end)
+  assert.equal(pg.code(results.unwrap_err(failed)), Some("23505"))
+  assert.equal(sworm.from(User) |> sworm.count(db), Ok(0))
+end
+
+test "steps" do
+  db = ready()
+  first = "create table words (text text not null)"
+  second = "insert into words values ('a'); insert into words values ('b')"
+  third = "insert into words values ('it''s; -- ? $1 \\')"
+  assert.equal(sworm.migrate(db, [first]), Ok(1))
+  assert.equal(sworm.migrate(db, [first, second]), Ok(1))
+  assert.equal(sworm.migrate(db, [first, second]), Ok(0))
+  broken = [first, second, third, "delete from words; nonsense"]
+  assert.is_true(results.unwrap_err(sworm.migrate(db, broken)) |> strings.starts_with("step 4: "))
+  assert.equal(sworm.from(Word) |> sworm.count(db), Ok(3))
+  more = [first, second, third, "delete from words", "nonsense"]
+  assert.is_true(pg.transaction(db, tx -> sworm.migrate(tx, more)) |> results.is_err)
+  assert.equal(sworm.from(Word) |> sworm.count(db), Ok(3))
+  assert.is_true(results.unwrap_err(sworm.migrate(db, ["other", second])) |> strings.contains("step 1"))
+end

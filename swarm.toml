@@ -1,6 +1,6 @@
 [package]
 name = "sworm"
-version = "0.1.0"
+version = "0.2.0"
 swarm = "0.1"
-description = "An experimental ORM for swarm and SQLite"
+description = "An experimental ORM for swarm, with SQLite and PostgreSQL"
 repository = "github.com/bllyanos/sworm"

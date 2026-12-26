@@ -1,4 +1,4 @@
-# An ORM for SQLite: structs are tables, and rows are values of them.
+# An ORM for SQLite and PostgreSQL: structs are tables, and rows are values of them.
 #
 # ```swarm
 # #| import sqlite
@@ -21,6 +21,9 @@
 # #| end
 # ```
 #
+# For PostgreSQL only the first line is another one, with the package `swarm-pg`:
+# `db = pg.connect("postgres://app:secret@localhost/shop")?`.
+#
 # Conditions are SQL, and values go in its places, so nobody can break out of them. Everything
 # takes the address of a database, and that of a transaction is one too.
 
@@ -29,9 +32,21 @@ import lists
 import maps
 import options
 import reflection
+import regex
 import results
 import sqlite
 import strings
+import time
+
+## What takes statements: a database of `sqlite`, a pool of `pg`, and the transactions of both.
+pub protocol Store do
+  on Run(sql: String) Result[Int, String]
+  on Run[A](sql: String, values: A) Result[Int, String]
+  on First[A](sql: String) Result[Option[A], String]
+  on First[A, B](sql: String, values: B) Result[Option[A], String]
+  on Query[A](sql: String) Result[List[A], String]
+  on Query[A, B](sql: String, values: B) Result[List[A], String]
+end
 
 ## What the table of a struct is called. Without it, that is the name of the struct in small
 ## letters with an s: `BlogPost` is in `blog_posts`.
@@ -40,6 +55,9 @@ pub annotation Table(name: String)
 ## The key of a table, by which `find`, `update` and `delete` know a row. Without it, that is
 ## the field `id`.
 pub annotation Key
+
+## What the column of a field is called, if it has another name there: `@sworm.Name("created_at")`.
+pub annotation Name(value: String)
 
 ## No two rows have the same value here.
 pub annotation Unique
@@ -61,6 +79,8 @@ end
 
 struct Column do
   name: String
+  # What the database gives it back as, so it finds its field.
+  label: String
   field: reflection.Field
 end
 
@@ -80,7 +100,10 @@ fn snake(name: String) String do
 end
 
 fn columns[A](of: Type[A]) List[Column] do
-  reflection.fields(of) |> lists.map(field -> Column(name: options.unwrap_or(reflection.note(field, sqlite.Name), field.name), field:))
+  reflection.fields(of) |> lists.map(field -> do
+    label = options.unwrap_or(reflection.note(field, sqlite.Name), field.name)
+    Column(name: options.unwrap_or(reflection.note(field, Name), label), label:, field:)
+  end)
 end
 
 fn key[A](of: Type[A]) Result[Column, String] do
@@ -97,38 +120,62 @@ end
 ## Makes the table of a struct if it is not there. One that is there stays as it is: what
 ## changes later is a matter for `migrate`.
 ##
-## Whole numbers and Bools are `integer`, a Float is `real`, a Decimal and a String are `text`,
-## and Bytes a `blob`. An Option can be NULL. Other types are kept as a text, which fits for one
-## whose shapes have no parts. The default of a number or a Bool becomes that of the column.
-pub fn create[A](db: Address[Database], of: Type[A]) Result[Void, String] do
+## | A field | SQLite | PostgreSQL |
+## | --- | --- | --- |
+## | `Int` | `integer` | `bigint` |
+## | `Float` | `real` | `double precision` |
+## | `Bool` | `integer` | `boolean` |
+## | `Decimal` | `text` | `numeric` |
+## | `String` | `text` | `text` |
+## | `Bytes` | `blob` | `bytea` |
+## | `List[Int]` | | `bigint[]` |
+##
+## An Option can be NULL. Other types are kept as a text, which fits for one whose shapes have no
+## parts. The default of a number or a Bool becomes that of the column. A key that is a whole number
+## is given by the database, if a row comes without one.
+pub fn create[A](db: Address[Store], of: Type[A]) Result[Void, String] do
   name = table(of)
   if lists.is_empty(columns(of)) do
     return Err("#{reflection.name(of)} has no fields, so there is nothing to make a table of")
   end
-  key_name = options.unwrap_or(results_key(of), "")
-  lines = columns(of) |> lists.map(c -> "  " + line(c, c.name == key_name))
+  dialect = dialect_of(db)?
+  key_name = options.unwrap_or(key_of(of), "")
+  lines = columns(of) |> lists.map(c -> "  " + line(c, c.name == key_name, dialect))
   call Run("create table if not exists #{quoted(name)} (\n#{lists.join(lines, ",\n")}\n)") on db?
   Ok()
 end
 
-fn results_key[A](of: Type[A]) Option[String] do
+fn key_of[A](of: Type[A]) Option[String] do
   match key(of) do
     Ok(column) -> Some(column.name)
     Err(_) -> None
   end
 end
 
-fn line(column: Column, is_key: Bool) String do
+type Dialect = SQLite | Postgres
+
+# Only one of them knows this function. The other one says so, and nothing has happened.
+fn dialect_of(db: Address[Store]) Result[Dialect, String] do
+  version: Result[Option[String], String] = call First("select version()") on db
+  match version do
+    Ok(_) -> Ok(Postgres)
+    Err(why) -> if strings.contains(why, "no such function") do Ok(SQLite) else Err(why) end
+  end
+end
+
+fn line(column: Column, is_key: Bool, dialect: Dialect) String do
   field = column.field
   is_open = strings.starts_with(field.kind, "Option[")
-  kind = if is_open do strings.replace(field.kind, "Option[", "") |> strings.replace("]", "") else field.kind end
+  kind = if is_open do regex.replace(field.kind, r"^Option\[(.*)\]$", "$1") else field.kind end
+  there = kind_of(kind, dialect)
   parts = [
     quoted(column.name),
-    kind_of(kind),
+    there,
+    if is_key and dialect == Postgres and lists.contains(["smallint", "integer", "bigint"], there) do "generated by default as identity" else "" end,
     if is_key do "primary key" else "" end,
     if is_open or is_key do "" else "not null" end,
     if options.is_some(reflection.note(field, Unique)) do "unique" else "" end,
-    default_of(field.default, kind),
+    if is_key do "" else default_of(field.default, there) end,
     match reflection.note(field, References) do
       Some(to) -> "references " + to
       None -> ""
@@ -137,56 +184,84 @@ fn line(column: Column, is_key: Bool) String do
   lists.join(lists.filter(parts, p -> p != ""), " ")
 end
 
-fn kind_of(kind: String) String
-fn kind_of("Int"), do: "integer"
-fn kind_of("Bool"), do: "integer"
-fn kind_of("Float"), do: "real"
-fn kind_of("F32"), do: "real"
-fn kind_of("Bytes"), do: "blob"
-fn kind_of(kind) do
-  if lists.contains(["I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "UInt"], kind) do "integer" else "text" end
+IN_SQLITE = {"Bool": "integer", "Float": "real", "F32": "real", "F64": "real", "Bytes": "blob"}
+
+IN_POSTGRES = {
+  "Bool": "boolean",
+  "Float": "double precision",
+  "F32": "real",
+  "F64": "double precision",
+  "Decimal": "numeric",
+  "Bytes": "bytea",
+  "I8": "smallint",
+  "I16": "smallint",
+  "I32": "integer",
+  "U8": "smallint",
+  "U16": "integer",
+  "U64": "numeric",
+  "UInt": "numeric",
+}
+
+NUMBERS = ["Int", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "UInt"]
+
+fn kind_of(kind: String, dialect: Dialect) String
+fn kind_of(kind, SQLite) do
+  options.unwrap_or(maps.get(IN_SQLITE, kind), if lists.contains(NUMBERS, kind) do "integer" else "text" end)
 end
 
-fn default_of(default: Option[String], kind: String) String
+fn kind_of(kind, Postgres) do
+  if strings.starts_with(kind, "List[") do
+    return kind_of(regex.replace(kind, r"^List\[(.*)\]$", "$1"), Postgres) + "[]"
+  end
+  options.unwrap_or(maps.get(IN_POSTGRES, kind), if lists.contains(NUMBERS, kind) do "bigint" else "text" end)
+end
+
+fn default_of(default: Option[String], there: String) String
 fn default_of(None, _), do: ""
 fn default_of(Some("None"), _), do: ""
-fn default_of(Some("true"), _), do: "default 1"
-fn default_of(Some("false"), _), do: "default 0"
-fn default_of(Some(value), kind) do
-  if kind_of(kind) == "integer" or kind_of(kind) == "real" do "default " + value else "" end
+fn default_of(Some(value), "boolean"), do: "default " + value
+fn default_of(Some("true"), "integer"), do: "default 1"
+fn default_of(Some("false"), "integer"), do: "default 0"
+fn default_of(Some(value), there) do
+  if regex.matches(value, "-?[0-9][0-9.e+-]*") and there != "text" and there != "blob" and there != "bytea" do "default " + value else "" end
 end
 
 fn quoted(name: String) String, do: "\"" + strings.replace(name, "\"", "\"\"") + "\""
 
 ## Brings a database up to date: does every step that it has not seen yet, in their order, and
-## says how many those were. A step is SQL, and counts as a whole or not at all. Steps only ever
-## get added at the end, as a database remembers how many it has done.
-pub fn migrate(db: Address[Database], steps: List[String]) Result[Int, String] do
+## says how many those were. A step is SQL, and counts as a whole or not at all. If one fails, those
+## before it stay, and the next time goes on from there. In a transaction all of them count together.
+## Steps only ever get added at the end, as a database remembers which ones it has done.
+pub fn migrate(db: Address[Store], steps: List[String]) Result[Int, String] do
+  dialect = dialect_of(db)?
   call Run("create table if not exists sworm_steps (number integer primary key, sql text not null)") on db?
-  sqlite.transaction(db, tx -> do
-    known: List[String] = call Query("select sql from sworm_steps order by number") on tx?
-    for (i, sql) in lists.enumerate(known) do
-      if lists.get(steps, i) != Some(sql) do
-        return Err("step #{i + 1} is not the one that this database has seen. Add a new one at the end instead")
-      end
+  known: List[String] = call Query("select sql from sworm_steps order by number") on db?
+  for i, sql in known do
+    if lists.get(steps, i) != Some(sql) do
+      return Err("step #{i + 1} is not the one that this database has seen. Add a new one at the end instead")
     end
-    new = lists.drop(steps, lists.length(known))
-    for (i, sql) in lists.enumerate(new) do
-      number = lists.length(known) + i + 1
-      (call Run(sql) on tx) |> results.map_err(why -> "step #{number}: #{why}")?
-      call Run("insert into sworm_steps values (?, ?)", (number, sql)) on tx?
-    end
-    Ok(lists.length(new))
-  end)
+  end
+  new = lists.drop(steps, lists.length(known))
+  for i, sql in new do
+    number = lists.length(known) + i + 1
+    # First the number, so of two programs that begin at once only one does the step.
+    both = "insert into sworm_steps values (#{number}, '#{strings.replace(sql, "'", "''")}');\n#{sql}"
+    # Several statements at once are a whole in Postgres, and in SQLite with this around them.
+    whole = if dialect == SQLite do "savepoint sworm_step;\n#{both}\n;release sworm_step" else both end
+    (call Run(whole) on db within time.infinity) |> results.map_err(why -> "step #{number}: #{why}")?
+  end
+  Ok(lists.length(new))
 end
 
 # ---- one row
 
 ## Adds a row, and gives it back as the database has it. `row` is any struct whose fields are
 ## columns of the table, so one without `id` lets the database choose that.
-pub fn insert[A, B](db: Address[Database], into: Type[A], row: B) Result[A, String] do
-  names = columns(B) |> lists.map(c -> c.name)
-  places = names |> lists.map(n -> ":" + n) |> lists.join(", ")
+pub fn insert[A, B](db: Address[Store], into: Type[A], row: B) Result[A, String] do
+  given = columns(B)
+  places = given |> lists.map(c -> ":" + c.label) |> lists.join(", ")
+  # A struct for a new row can leave the names to the one of the table.
+  names = lists.map(given, c -> options.unwrap_or(lists.find(columns(into), t -> t.field.name == c.field.name) |> name_of, c.name))
   sql = "insert into #{quoted(table(into))} (#{listed(names)}) values (#{places}) returning #{listed_of(into)}"
   added: Option[A] = call First(sql, row) on db?
   options.ok_or(added, "the database did not add the row")
@@ -194,29 +269,39 @@ end
 
 fn listed(names: List[String]) String, do: names |> lists.map(quoted) |> lists.join(", ")
 
-fn listed_of[A](of: Type[A]) String, do: columns(of) |> lists.map(c -> c.name) |> listed
+fn name_of(column: Option[Column]) Option[String] do
+  match column do
+    Some(found) -> Some(found.name)
+    None -> None
+  end
+end
+
+fn listed_of[A](of: Type[A]) String do
+  columns(of) |> lists.map(c -> if c.name == c.label do quoted(c.name) else "#{quoted(c.name)} as #{quoted(c.label)}" end) |> lists.join(", ")
+end
 
 ## The row with this key, if there is one.
-pub fn find[A, K](db: Address[Database], of: Type[A], key_value: K) Result[Option[A], String] do
-  found: Option[A] = call First("select #{listed_of(of)} from #{quoted(table(of))} where #{quoted(key(of)?.name)} = ?", [key_value]) on db?
+pub fn find[A, K](db: Address[Store], of: Type[A], key_value: K) Result[Option[A], String] do
+  found: Option[A] = call First("select #{listed_of(of)} from #{quoted(table(of))} where #{quoted(key(of)?.name)} = :key", {"key": key_value}) on db?
   Ok(found)
 end
 
 ## Writes all fields of a row that is there already, and gives it back. An `Err` if there is
 ## none with its key.
-pub fn update[A](db: Address[Database], row: A) Result[A, String] do
-  id = key(A)?.name
-  sets = columns(A) |> lists.filter(c -> c.name != id) |> lists.map(c -> "#{quoted(c.name)} = :#{c.name}")
+pub fn update[A](db: Address[Store], row: A) Result[A, String] do
+  its_key = key(A)?
+  id = its_key.name
+  sets = columns(A) |> lists.filter(c -> c.name != id) |> lists.map(c -> "#{quoted(c.name)} = :#{c.label}")
   if lists.is_empty(sets) do
     return Err("#{reflection.name(A)} has nothing but its key")
   end
-  changed: Option[A] = call First("update #{quoted(table(A))} set #{lists.join(sets, ", ")} where #{quoted(id)} = :#{id} returning #{listed_of(A)}", row) on db?
+  changed: Option[A] = call First("update #{quoted(table(A))} set #{lists.join(sets, ", ")} where #{quoted(id)} = :#{its_key.label} returning #{listed_of(A)}", row) on db?
   options.ok_or(changed, "there is no row in #{table(A)} with this #{id}")
 end
 
 ## Takes the row with this key away, and says whether it was there.
-pub fn delete[A, K](db: Address[Database], of: Type[A], key_value: K) Result[Bool, String] do
-  count = call Run("delete from #{quoted(table(of))} where #{quoted(key(of)?.name)} = ?", [key_value]) on db?
+pub fn delete[A, K](db: Address[Store], of: Type[A], key_value: K) Result[Bool, String] do
+  count = call Run("delete from #{quoted(table(of))} where #{quoted(key(of)?.name)} = :key", {"key": key_value}) on db?
   Ok(count > 0)
 end
 
@@ -231,7 +316,8 @@ pub fn where[A](query: Select[A], condition: String) Select[A] do
 end
 
 ## Only the rows for which this is true. Values go in the places of the condition: a tuple or a
-## list fills every `?` in its order, and one value fills the only one.
+## list fills every `?` in its order, and one value fills the only one. A `??` is a `?` of the
+## database, as Postgres has it for `jsonb`.
 pub fn where[A, V](query: Select[A], condition: String, values: V) Select[A] do
   more = match json.from(values) do
     Array(items) -> items
@@ -240,8 +326,26 @@ pub fn where[A, V](query: Select[A], condition: String, values: V) Select[A] do
   query with (conditions: query.conditions + [condition], values: query.values + more)
 end
 
+# Texts, names in quotes and comments can have a `?` in them too.
+TOKEN = "(?s:'(?:[^']|'')*'|\"[^\"]*\"|--[^\n]*|/\\*.*?\\*/|\\?\\?|[^'\"?/-]+|.)"
+
+# Every `?` gets a name, which both databases know, in the order of the values.
+fn with_names(sql: String) (String, Int) do
+  parts = regex.find_all(sql, TOKEN) |> lists.map(m -> m.text)
+  (lists.join(numbered(parts, 1), ""), parts |> lists.filter(p -> p == "?") |> lists.length)
+end
+
+fn numbered(parts: List[String], next_one: Int) List[String]
+fn numbered([], _), do: []
+fn numbered(["?" | more], n), do: [":v#{n}" | numbered(more, n + 1)]
+fn numbered(["??" | more], n), do: ["?" | numbered(more, n)]
+fn numbered([part | more], n), do: [part | numbered(more, n)]
+
 ## Only the rows whose column has one of these values. With no values, there are no rows.
 pub fn where_in[A, V](query: Select[A], column: String, values: List[V]) Select[A] do
+  if lists.is_empty(values) do
+    return where(query, "1 = 0")
+  end
   places = values |> lists.map(_ -> "?") |> lists.join(", ")
   where(query, "#{quoted(column)} in (#{places})", values)
 end
@@ -258,17 +362,32 @@ pub fn skip[A](query: Select[A], count: Int) Select[A], do: query with (skipped:
 
 fn conditions[A](query: Select[A]) String do
   if lists.is_empty(query.conditions) do
-    ""
-  else
-    " where " + (query.conditions |> lists.map(c -> "(#{c})") |> lists.join(" and "))
+    return ""
   end
+  text, _ = query.conditions |> lists.map(c -> "(#{c})") |> lists.join(" and ") |> with_names
+  " where " + text
 end
+
+# The values by their names. As many as there are places, or one of them would be NULL silently.
+fn given[A](query: Select[A]) Result[Map[String, Json], String] do
+  _, marks = query.conditions |> lists.join(" ") |> with_names
+  if marks != lists.length(query.values) do
+    return Err("the conditions have #{marks} places for values, and got #{lists.length(query.values)}")
+  end
+  Ok(lists.enumerate(query.values) |> lists.map(one -> do
+    i, value = one
+    ("v#{i + 1}", value)
+  end) |> maps.from)
+end
+
+# More than any table has, as one database cannot leave out rows without a limit.
+EVERYTHING = 9_223_372_036_854_775_807
 
 fn rest[A](query: Select[A]) String do
   order = if lists.is_empty(query.order) do "" else " order by " + lists.join(query.order, ", ") end
   cut = match (query.most, query.skipped) do
     (None, 0) -> ""
-    (most, skipped) -> " limit #{options.unwrap_or(most, -1)} offset #{skipped}"
+    (most, skipped) -> " limit #{options.unwrap_or(most, EVERYTHING)} offset #{skipped}"
   end
   conditions(query) + order + cut
 end
@@ -277,33 +396,33 @@ end
 pub fn sql[A](query: Select[A]) String, do: "select #{listed_of(query.of)} from #{quoted(table(query.of))}#{rest(query)}"
 
 ## The rows, as values of the struct.
-pub fn all[A](query: Select[A], db: Address[Database]) Result[List[A], String] do
-  call Query(sql(query), query.values) on db
+pub fn all[A](query: Select[A], db: Address[Store]) Result[List[A], String] do
+  call Query(sql(query), given(query)?) on db
 end
 
 ## The first row, if there is any.
-pub fn first[A](query: Select[A], db: Address[Database]) Result[Option[A], String] do
-  call First(sql(limit(query, 1)), query.values) on db
+pub fn first[A](query: Select[A], db: Address[Store]) Result[Option[A], String] do
+  call First(sql(limit(query, 1)), given(query)?) on db
 end
 
 ## How many rows there are.
-pub fn count[A](query: Select[A], db: Address[Database]) Result[Int, String] do
-  number: Option[Int] = call First("select count(*) from (#{sql(query)})", query.values) on db?
+pub fn count[A](query: Select[A], db: Address[Store]) Result[Int, String] do
+  number: Option[Int] = call First("select count(*) from (#{sql(query)}) as found", given(query)?) on db?
   Ok(options.unwrap_or(number, 0))
 end
 
 ## Takes all of these rows away, and says how many there were.
-pub fn delete_all[A](query: Select[A], db: Address[Database]) Result[Int, String] do
+pub fn delete_all[A](query: Select[A], db: Address[Store]) Result[Int, String] do
   if options.is_some(query.most) or query.skipped > 0 do
     return Err("`limit` and `skip` do not work with `delete_all`")
   end
-  call Run("delete from #{quoted(table(query.of))}#{conditions(query)}", query.values) on db
+  call Run("delete from #{quoted(table(query.of))}#{conditions(query)}", given(query)?) on db
 end
 
 ## The rows that belong to each of these keys, with a single question for all of them:
 ## `sworm.from(Post) |> sworm.grouped("author", ids, post -> post.author, db)`. A key without
 ## rows has an empty list.
-pub fn grouped[A, K](query: Select[A], column: String, keys: List[K], key_of: fn(A) K, db: Address[Database]) Result[Map[K, List[A]], String] do
+pub fn grouped[A, K](query: Select[A], column: String, keys: List[K], key_of: fn(A) K, db: Address[Store]) Result[Map[K, List[A]], String] do
   empty: Map[K, List[A]] = lists.map(keys, k -> (k, [])) |> maps.from
   rows = query |> where_in(column, keys) |> all(db)?
   Ok(lists.reduce(rows, empty, (groups, row) -> do

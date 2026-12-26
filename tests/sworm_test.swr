@@ -136,6 +136,30 @@ test "questions" do
   assert.equal(users |> sworm.count(db), Ok(3))
 end
 
+struct Visit do
+  id: Int
+  @sworm.Name("created_at")
+  created: Int
+  page: String
+end
+
+struct NewVisit do
+  created: Int
+  page: String
+end
+
+test "columns with other names, and marks that are no places" do
+  db = ready()
+  sworm.create(db, Visit) |> results.unwrap
+  visit = sworm.insert(db, Visit, NewVisit(created: 5, page: "what?")) |> results.unwrap
+  assert.equal(visit, Visit(id: 1, created: 5, page: "what?"))
+  assert.equal(sworm.update(db, visit with (created: 6)), Ok(visit with (created: 6)))
+  found = sworm.from(Visit) |> sworm.where("page = 'what?' /* ? */ and created_at = ?", 6) |> sworm.order_by("created_at desc") |> sworm.all(db)
+  assert.equal(found, Ok([visit with (created: 6)]))
+  assert.equal(sworm.from(Visit) |> sworm.where("id = ? or id = ?", 1) |> sworm.count(db), Err("the conditions have 2 places for values, and got 1"))
+  assert.is_true(sworm.from(Visit) |> sworm.where("a ?? ?", 1) |> sworm.sql |> strings.contains("(a ? :v1)"))
+end
+
 test "rows by the rows they belong to" do
   db = ready()
   for name in ["ada", "bob"] do
@@ -167,9 +191,16 @@ test "steps" do
   assert.equal(sworm.migrate(db, [first, second]), Ok(1))
   assert.equal(sworm.migrate(db, [first, second]), Ok(0))
   assert.equal(sworm.from(Word) |> sworm.count(db), Ok(2))
-  # A step that fails halfway has not happened, and neither has one before it.
-  assert.is_true(results.unwrap_err(sworm.migrate(db, [first, second, "delete from words", "delete from words; nonsense"])) |> strings.starts_with("step 4: "))
-  assert.equal(sworm.from(Word) |> sworm.count(db), Ok(2))
+  # A step that fails halfway has not happened, and those before it stay.
+  third = "insert into words values ('it''s; -- ?')"
+  broken = [first, second, third, "delete from words; nonsense"]
+  assert.is_true(results.unwrap_err(sworm.migrate(db, broken)) |> strings.starts_with("step 4: "))
+  assert.equal(sworm.from(Word) |> sworm.count(db), Ok(3))
+  assert.is_true(results.unwrap_err(sworm.migrate(db, broken)) |> strings.starts_with("step 4: "))
+  # In a transaction they count together.
+  more = [first, second, third, "delete from words", "nonsense"]
+  assert.is_true(sqlite.transaction(db, tx -> sworm.migrate(tx, more)) |> results.is_err)
+  assert.equal(sworm.from(Word) |> sworm.count(db), Ok(3))
   assert.is_true(results.unwrap_err(sworm.migrate(db, ["other", second])) |> strings.contains("step 1"))
 end
 

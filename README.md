@@ -188,4 +188,4 @@ swarm test       # with SQLite
 ./test.sh        # and with a PostgreSQL in Docker too
 ```
 
-A version is a tag: `git tag v0.4.0`, with the same number in `swarm.toml`.
+A version is a tag: `git tag v0.5.0`, with the same number in `swarm.toml`.

@@ -1,8 +1,8 @@
 # An ORM for SQLite and PostgreSQL: structs are mapped to tables, and rows are decoded into structs.
 #
-# ```swarm
+# ```amerta
 # #| import sqlite
-# #| import sworm
+# #| import orm
 # #| struct User do
 # #|   id: Int
 # #|   name: String
@@ -14,14 +14,14 @@
 # #| end
 # #| fn work() Result[Void, String] do
 # db = sqlite.open(":memory:")?
-# sworm.create(db, User)?
-# ada = sworm.insert(db, User, NewUser(name: "ada", age: Some(36)))?
-# adults = sworm.from(User) |> sworm.where(User.age |> sworm.at_least(18)) |> sworm.order_by(User.name) |> sworm.all(db)?
+# orm.create(db, User)?
+# ada = orm.insert(db, User, NewUser(name: "ada", age: Some(36)))?
+# adults = orm.from(User) |> orm.where(User.age |> orm.at_least(18)) |> orm.order_by(User.name) |> orm.all(db)?
 # #|   Ok()
 # #| end
 # ```
 #
-# For PostgreSQL only the first line differs. It uses the package `swarm-pg`:
+# For PostgreSQL only the first line differs. It uses the package `amerta-pg`:
 # `db = pg.connect("postgres://app:secret@localhost/shop")?`.
 #
 # Conditions are built from fields, so a wrong name or a value of the wrong type is a compile error.
@@ -58,7 +58,7 @@ pub annotation Table(name: String)
 ## The primary key of a table, which `find`, `update` and `delete` use. The default is the field `id`.
 pub annotation Key
 
-## The column name of a field, if it differs from the field name: `@sworm.Name("created_at")`.
+## The column name of a field, if it differs from the field name: `@orm.Name("created_at")`.
 pub annotation Name(value: String)
 
 ## Adds a unique constraint to the column.
@@ -67,7 +67,7 @@ pub annotation Unique
 ## Creates an index on the column.
 pub annotation Index
 
-## A foreign key: `@sworm.References("users(id)")`.
+## A foreign key: `@orm.References("users(id)")`.
 pub annotation References(to: String)
 
 ## A query that has not been executed yet. `from` creates one.
@@ -150,7 +150,7 @@ fn key[A](of: Type[A]) Result[Column, String] do
   marked = lists.find(all, c -> options.is_some(reflection.note(c.field, Key)))
   match if marked == None do lists.find(all, c -> c.name == "id") else marked end do
     Some(column) -> Ok(column)
-    None -> Err("#{reflection.name(of)} has no field `id`, and none with @sworm.Key")
+    None -> Err("#{reflection.name(of)} has no field `id`, and none with @orm.Key")
   end
 end
 
@@ -295,8 +295,8 @@ fn quoted(name: String) String, do: "\"" + strings.replace(name, "\"", "\"\"") +
 ## `steps`, as the database records which ones it has executed.
 pub fn migrate(db: Address[Store], steps: List[String]) Result[Int, String] do
   dialect = dialect_of(db)?
-  call Run("create table if not exists sworm_steps (number integer primary key, sql text not null)") on db?
-  known: List[String] = call Query("select sql from sworm_steps order by number") on db?
+  call Run("create table if not exists orm_steps (number integer primary key, sql text not null)") on db?
+  known: List[String] = call Query("select sql from orm_steps order by number") on db?
   for i, sql in known do
     if lists.get(steps, i) != Some(sql) do
       return Err("step #{i + 1} is not the one that this database has seen. Add a new one at the end instead")
@@ -306,10 +306,10 @@ pub fn migrate(db: Address[Store], steps: List[String]) Result[Int, String] do
   for i, sql in new do
     number = lists.length(known) + i + 1
     # The number is inserted first: if two programs migrate concurrently, only one executes the step.
-    both = "insert into sworm_steps values (#{number}, '#{strings.replace(sql, "'", "''")}');\n#{sql}"
+    both = "insert into orm_steps values (#{number}, '#{strings.replace(sql, "'", "''")}');\n#{sql}"
     # PostgreSQL executes several statements in an implicit transaction. SQLite needs a savepoint for
     # that.
-    whole = if dialect == SQLite do "savepoint sworm_step;\n#{both}\n;release sworm_step" else both end
+    whole = if dialect == SQLite do "savepoint orm_step;\n#{both}\n;release orm_step" else both end
     (call Run(whole) on db within time.infinity) |> results.map_err(why -> "step #{number}: #{why}")?
   end
   Ok(lists.length(new))
@@ -337,15 +337,15 @@ end
 ## Compares the tables of a database with structs, and returns the necessary changes. It is a dry run
 ## and changes nothing:
 ##
-## ```swarm
-## #| import sworm
+## ```amerta
+## #| import orm
 ## #| struct User do
 ## #|   id: Int
 ## #|   name: String
 ## #| end
 ## #| fn work(db: Address[Database]) Result[Void, String] do
-## changes = sworm.plan(db, [sworm.schema(User)])?
-## io.print(sworm.show(changes))
+## changes = orm.plan(db, [orm.schema(User)])?
+## io.print(orm.show(changes))
 ## #|   Ok()
 ## #| end
 ## ```
@@ -878,8 +878,8 @@ pub fn skip[A](query: Select[A], count: Int) Select[A], do: query with (skipped:
 ## An inner join: returns each row together with every row of `other` that has the same value in the
 ## joined field. Rows without a match are omitted.
 ##
-## ```swarm
-## #| import sworm
+## ```amerta
+## #| import orm
 ## #| struct User do
 ## #|   id: Int
 ## #|   name: String
@@ -889,8 +889,8 @@ pub fn skip[A](query: Select[A], count: Int) Select[A], do: query with (skipped:
 ## #|   author: Int
 ## #| end
 ## #| fn work(db: Address[Database]) Result[Void, String] do
-## posts = sworm.from(Post) |> sworm.order_by_desc(Post.id)
-## found = sworm.from(User) |> sworm.join(posts, User.id, Post.author) |> sworm.limit(10) |> sworm.all(db)?
+## posts = orm.from(Post) |> orm.order_by_desc(Post.id)
+## found = orm.from(User) |> orm.join(posts, User.id, Post.author) |> orm.limit(10) |> orm.all(db)?
 ## for (user, post) in found do
 ##   io.print(user.name, post.id)
 ## end
@@ -911,7 +911,7 @@ pub fn left_join[A, B, K](query: Select[A], other: Select[B], field: FieldOf[A, 
 end
 
 ## Joins a third table with the first one:
-## `sworm.from(User) |> sworm.join(posts, User.id, Post.author) |> sworm.join_first(teams, User.team,
+## `orm.from(User) |> orm.join(posts, User.id, Post.author) |> orm.join_first(teams, User.team,
 ## Team.id)`.
 ## Use raw SQL for more tables, with column aliases like `0.id` and `1?.id`.
 pub fn join_first[A, B, C, K](query: Select[(A, B)], other: Select[C], field: FieldOf[A, K], its: FieldOf[C, K]) Select[(A, B, C)] do
@@ -1014,7 +1014,7 @@ fn can_miss(side: Side) Bool do
   end
 end
 
-RANK = "\"sworm rank\""
+RANK = "\"orm rank\""
 
 fn is_sql(order: Order) Bool do
   match order do
@@ -1125,7 +1125,7 @@ pub fn delete_all[A](query: Select[A], db: Address[Store]) Result[Int, String] d
 end
 
 ## Returns the rows for each of `keys`, with a single query, which avoids the N+1 problem:
-## `sworm.from(Post) |> sworm.grouped(Post.author, ids, db)`. A key without rows has an empty list.
+## `orm.from(Post) |> orm.grouped(Post.author, ids, db)`. A key without rows has an empty list.
 pub fn grouped[A, K](query: Select[A], field: FieldOf[A, K], keys: List[K], db: Address[Store]) Result[Map[K, List[A]], String] do
   empty: Map[K, List[A]] = lists.map(keys, k -> (k, [])) |> maps.from
   query = where(query, one_of(field, keys))

@@ -1,0 +1,7 @@
+[package]
+name = "orm"
+version = "0.5.0"
+amerta = "0.4"
+description = "An experimental ORM for Amerta, with SQLite and PostgreSQL"
+license = "MIT OR Apache-2.0"
+repository = "github.com/bllyanos/amerta-orm"

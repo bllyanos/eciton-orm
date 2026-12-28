@@ -1,0 +1,519 @@
+# The tests of `tests/orm_test.amt` with PostgreSQL. They create and drop tables, so they need a
+# database of their own: `./test.sh` starts one.
+
+import assert
+import json
+import lists
+import maps
+import options
+import orm
+import pg
+import results
+import strings
+import system
+
+fn open() Address[Pool] do
+  match system.env("PG_PLACE") do
+    Some(place) -> results.unwrap(pg.connect("postgres://postgres:secret@#{place}?pool=2"))
+    None -> panic("these tests are started by ./test.sh")
+  end
+end
+
+type Role =
+  | Admin
+  | Member
+
+struct User do
+  id: Int
+  name: String
+  @orm.Unique
+  email: String
+  age: Option[Int]
+  role: Role
+  active: Bool = true
+  tags: List[String]
+end
+
+struct NewUser do
+  name: String
+  email: String
+  age: Option[Int]
+  role: Role = Member
+  tags: List[String] = []
+end
+
+@orm.Table("articles")
+struct BlogPost do
+  @orm.Key
+  @orm.Name("post_id")
+  number: Int
+  @orm.References("users(id)")
+  author: Int
+  title: String
+  price: Decimal
+  score: Float = 0.5
+end
+
+struct NewPost do
+  author: Int
+  title: String
+  price: Decimal = Decimal("12345678901234567890.10")
+end
+
+struct Word do
+  text: String
+end
+
+struct Setting do
+  @orm.Key
+  name: String
+  value: String
+end
+
+fn ready() Address[Pool] do
+  db = open()
+  call Run("drop table if exists users, articles, words, settings, orm_steps cascade") on db |> results.unwrap
+  orm.create(db, User) |> results.unwrap
+  orm.create(db, BlogPost) |> results.unwrap
+  db
+end
+
+fn add(db: Address[Pool], name: String, age: Option[Int]) User do
+  orm.insert(db, User, NewUser(name:, email: name + "@example.com", age:)) |> results.unwrap
+end
+
+fn names(users: Result[List[User], String]) List[String], do: users |> results.unwrap |> lists.map(u -> u.name)
+
+test "tables come from structs" do
+  db = ready()
+  # The second call has no effect.
+  assert.equal(orm.create(db, User), Ok())
+  sql = "select column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '') || is_identity from information_schema.columns where table_name = $1 order by ordinal_position"
+  users: Result[List[String], String] = call Query(sql, "users") on db
+  assert.equal(users, Ok(["id bigint NO YES", "name text NO NO", "email text NO NO", "age bigint YES NO", "role text NO NO", "active boolean NO trueNO", "tags ARRAY NO NO"]))
+  posts: Result[List[String], String] = call Query(sql, "articles") on db
+  assert.equal(posts, Ok(["post_id bigint NO YES", "author bigint NO NO", "title text NO NO", "price numeric NO NO", "score double precision NO 0.5NO"]))
+end
+
+test "a row goes in and comes out" do
+  db = ready()
+  ada = add(db, "ada", Some(36))
+  assert.equal(ada, User(id: 1, name: "ada", email: "ada@example.com", age: Some(36), role: Member, tags: []))
+  assert.equal(orm.find(db, User, 1), Ok(Some(ada)))
+  assert.equal(orm.find(db, User, 2), Ok(None))
+
+  older = ada with (age: None, role: Admin, active: false, tags: ["a", "b, c"])
+  assert.equal(orm.update(db, older), Ok(older))
+  assert.equal(orm.find(db, User, 1), Ok(Some(older)))
+  assert.is_true(results.unwrap_err(orm.update(db, ada with (id: 9))) |> strings.contains("no row in users"))
+
+  assert.equal(orm.delete(db, User, 1), Ok(true))
+  assert.equal(orm.delete(db, User, 1), Ok(false))
+end
+
+test "other keys and names" do
+  db = ready()
+  add(db, "ada", None)
+  post = orm.insert(db, BlogPost, NewPost(author: 1, title: "x'); drop table users; --")) |> results.unwrap
+  assert.equal(post, BlogPost(number: 1, author: 1, title: "x'); drop table users; --", price: Decimal("12345678901234567890.10"), score: 0.5))
+  assert.equal(orm.update(db, post with (title: "new")), Ok(post with (title: "new")))
+  assert.equal(orm.find(db, BlogPost, 1), Ok(Some(post with (title: "new"))))
+  stranger: Result[BlogPost, String] = orm.insert(db, BlogPost, NewPost(author: 9, title: "x"))
+  assert.equal(pg.code(results.unwrap_err(stranger)), Some("23503"))
+
+  orm.create(db, Setting) |> results.unwrap
+  color = Setting(name: "color", value: "green")
+  assert.equal(orm.insert(db, Setting, color), Ok(color))
+  assert.equal(orm.find(db, Setting, "color"), Ok(Some(color)))
+end
+
+test "questions" do
+  db = ready()
+  for (name, age) in [("ada", Some(36)), ("bob", Some(17)), ("eve", Some(52)), ("joe", None)] do
+    add(db, name, age)
+  end
+  users = orm.from(User)
+  assert.equal(users |> orm.where_sql("age >= ?", 18) |> orm.order_by_desc(User.age) |> orm.all(db) |> names, ["eve", "ada"])
+  assert.equal(users |> orm.where_sql("age > ? or name = ?", (40, "bob")) |> orm.where_sql("active") |> orm.order_by(User.id) |> orm.all(db) |> names, ["bob", "eve"])
+  assert.equal(users |> orm.where(User.name |> orm.one_of(["joe", "ada", "x"])) |> orm.order_by(User.id) |> orm.all(db) |> names, ["ada", "joe"])
+  nobody: List[String] = []
+  assert.equal(users |> orm.where(User.name |> orm.one_of(nobody)) |> orm.count(db), Ok(0))
+  assert.equal(users |> orm.order_by(User.id) |> orm.skip(1) |> orm.limit(2) |> orm.all(db) |> names, ["bob", "eve"])
+  assert.equal(users |> orm.order_by(User.id) |> orm.skip(3) |> orm.all(db) |> names, ["joe"])
+  assert.equal(users |> orm.where_sql("jsonb_build_object(name, 1) ?? ?", "bob") |> orm.all(db) |> names, ["bob"])
+  young = users |> orm.where_sql("age is null") |> orm.first(db) |> results.unwrap |> options.unwrap
+  assert.equal(young.name, "joe")
+  assert.equal(users |> orm.where_sql("age < ?", 18) |> orm.delete_all(db), Ok(1))
+  assert.equal(users |> orm.count(db), Ok(3))
+end
+
+test "rows by the rows they belong to" do
+  db = ready()
+  for name in ["ada", "bob"] do
+    add(db, name, None)
+  end
+  for (author, title) in [(1, "a"), (2, "b"), (1, "c")] do
+    orm.insert(db, BlogPost, NewPost(author:, title:)) |> results.unwrap
+  end
+  groups = orm.from(BlogPost) |> orm.order_by(BlogPost.number) |> orm.grouped(BlogPost.author, [1, 2, 3], db) |> results.unwrap
+  titles = lists.map([1, 2, 3], who -> maps.get(groups, who) |> options.unwrap |> lists.map(p -> p.title))
+  assert.equal(titles, [["a", "c"], ["b"], []])
+end
+
+test "a transaction is a database too" do
+  db = ready()
+  failed: Result[User, String] = pg.transaction(db, tx -> do
+    orm.insert(tx, User, NewUser(name: "ada", email: "a", age: None))?
+    orm.insert(tx, User, NewUser(name: "bob", email: "a", age: None))
+  end)
+  assert.equal(pg.code(results.unwrap_err(failed)), Some("23505"))
+  assert.equal(orm.from(User) |> orm.count(db), Ok(0))
+end
+
+test "steps" do
+  db = ready()
+  first = "create table words (text text not null)"
+  second = "insert into words values ('a'); insert into words values ('b')"
+  third = "insert into words values ('it''s; -- ? $1 \\')"
+  assert.equal(orm.migrate(db, [first]), Ok(1))
+  assert.equal(orm.migrate(db, [first, second]), Ok(1))
+  assert.equal(orm.migrate(db, [first, second]), Ok(0))
+  broken = [first, second, third, "delete from words; nonsense"]
+  assert.is_true(results.unwrap_err(orm.migrate(db, broken)) |> strings.starts_with("step 4: "))
+  assert.equal(orm.from(Word) |> orm.count(db), Ok(3))
+  more = [first, second, third, "delete from words", "nonsense"]
+  assert.is_true(pg.transaction(db, tx -> orm.migrate(tx, more)) |> results.is_err)
+  assert.equal(orm.from(Word) |> orm.count(db), Ok(3))
+  assert.is_true(results.unwrap_err(orm.migrate(db, ["other", second])) |> strings.contains("step 1"))
+end
+
+struct Photo do
+  id: Int
+  title: String
+  data: Bytes
+  small: Option[Bytes]
+end
+
+struct NewPhoto do
+  title: String
+  data: Bytes
+end
+
+test "Bytes are bytea" do
+  db = ready()
+  call Run("drop table if exists photos") on db |> results.unwrap
+  orm.create(db, Photo) |> results.unwrap
+  photo = orm.insert(db, Photo, NewPhoto(title: "cat", data: b"\0\xff")) |> results.unwrap
+  assert.equal(photo, Photo(id: 1, title: "cat", data: b"\0\xff", small: None))
+  assert.equal(orm.update(db, photo with (small: Some(b"s"))), Ok(photo with (small: Some(b"s"))))
+  found = orm.from(Photo) |> orm.where_sql("data = ? and title = ?", (b"\0\xff", "cat"))
+  assert.equal(found |> orm.count(db), Ok(1))
+  assert.equal(orm.from(Photo) |> orm.where(Photo.data |> orm.one_of([b"x", b"\0\xff"])) |> orm.count(db), Ok(1))
+  assert.equal(orm.from(Photo) |> orm.where_sql("small = ?", b"t") |> orm.count(db), Ok(0))
+end
+
+fn found(db: Address[Pool], conditions: List[Condition[User]]) List[String] do
+  orm.from(User) |> orm.where(orm.all_of(conditions)) |> orm.order_by(User.id) |> orm.all(db) |> names
+end
+
+test "conditions from fields" do
+  db = ready()
+  for (name, age) in [("ada", Some(36)), ("bob", Some(17)), ("eve_1", Some(52)), ("joe", None)] do
+    add(db, name, age)
+  end
+  bob = orm.from(User) |> orm.where(User.name |> orm.equals("bob")) |> orm.first(db) |> results.unwrap |> options.unwrap
+  orm.update(db, bob with (role: Admin, active: false)) |> results.unwrap
+
+  assert.equal(found(db, [User.age |> orm.more_than(36)]), ["eve_1"])
+  assert.equal(found(db, [User.age |> orm.at_least(36)]), ["ada", "eve_1"])
+  assert.equal(found(db, [User.age |> orm.less_than(36)]), ["bob"])
+  assert.equal(found(db, [User.age |> orm.at_most(36)]), ["ada", "bob"])
+  assert.equal(found(db, [User.age |> orm.between(17, 36)]), ["ada", "bob"])
+  assert.equal(found(db, [User.age |> orm.not_equals(36)]), ["bob", "eve_1", "joe"])
+  assert.equal(found(db, [orm.is_null(User.age)]), ["joe"])
+  assert.equal(found(db, [orm.is_not_null(User.age), User.active |> orm.equals(true)]), ["ada", "eve_1"])
+  assert.equal(found(db, [User.role |> orm.equals(Admin)]), ["bob"])
+  assert.equal(found(db, [User.role |> orm.one_of([Admin, Member])]) |> lists.length, 4)
+  assert.equal(found(db, [User.name |> orm.like("%\\_%")]), ["eve_1"])
+  assert.equal(found(db, [User.name |> orm.like("_o_")]), ["bob", "joe"])
+  assert.equal(found(db, [User.name |> orm.equals("x' or 1 = 1 --?")]), [])
+  either = orm.any_of([User.name |> orm.equals("ada"), User.age |> orm.more_than(50)])
+  assert.equal(found(db, [either]), ["ada", "eve_1"])
+  # A condition that is NULL is not true.
+  assert.equal(found(db, [orm.none_of([either])]), ["bob", "joe"])
+  assert.equal(found(db, [orm.none_of([either, orm.is_null(User.age)])]), ["bob"])
+  assert.equal(found(db, []) |> lists.length, 4)
+  assert.equal(found(db, [orm.any_of([])]), [])
+  assert.equal(found(db, [orm.none_of([])]) |> lists.length, 4)
+  # Combined with raw SQL.
+  mixed = orm.from(User) |> orm.where(User.age |> orm.at_least(18)) |> orm.where_sql("lower(name) = ?", "ada")
+  assert.equal(mixed |> orm.sql, "select \"id\", \"name\", \"email\", \"age\", \"role\", \"active\", \"tags\" from \"users\" where (\"age\" >= :v1) and (lower(name) = :v2)")
+  assert.equal(mixed |> orm.count(db), Ok(1))
+  assert.equal(orm.from(User) |> orm.limit(0) |> orm.first(db), Ok(None))
+end
+
+test "a Decimal is a number in a condition" do
+  db = ready()
+  add(db, "ada", None)
+  for price in [Decimal("9.5"), Decimal("10"), Decimal("100.25")] do
+    orm.insert(db, BlogPost, NewPost(author: 1, title: strings.from(price), price:)) |> results.unwrap
+  end
+  posts = orm.from(BlogPost) |> orm.order_by_desc(BlogPost.price)
+  titles: fn(Select[BlogPost]) List[String] = query -> query |> orm.all(db) |> results.unwrap |> lists.map(p -> p.title)
+  assert.equal(titles(posts), ["100.25", "10", "9.5"])
+  assert.equal(titles(posts |> orm.where(BlogPost.price |> orm.at_least(Decimal("9.6")))), ["100.25", "10"])
+  assert.equal(titles(posts |> orm.where(BlogPost.price |> orm.one_of([Decimal("9.50"), Decimal("1")]))), ["9.5"])
+end
+
+struct Exact do
+  id: Int
+  amount: Decimal
+  tags: List[String]
+end
+
+test "digits and lists of a condition are exact" do
+  db = ready()
+  call Run("drop table if exists exacts") on db |> results.unwrap
+  orm.create(db, Exact) |> results.unwrap
+  long = Exact(id: 1, amount: Decimal("12345678901234567890.10"), tags: ["a", "b"])
+  orm.insert(db, Exact, long) |> results.unwrap
+  assert.equal(orm.from(Exact) |> orm.where(Exact.amount |> orm.equals(long.amount)) |> orm.all(db), Ok([long]))
+  assert.equal(orm.from(Exact) |> orm.where(Exact.amount |> orm.equals(Decimal("12345678901234567890.11"))) |> orm.all(db), Ok([]))
+  assert.equal(orm.from(Exact) |> orm.where(Exact.tags |> orm.equals(["a", "b"])) |> orm.count(db), Ok(1))
+end
+
+struct Team do
+  id: Int
+  @json.Name("teamName")
+  name: String
+  chief: Option[Int]
+end
+
+struct Player do
+  @orm.Key
+  @orm.Name("player_id")
+  number: Int
+  name: String
+  team: Option[Int]
+  is_fit: Bool = true
+end
+
+struct Goal do
+  id: Int
+  player: Int
+  minute: Option[Int]
+end
+
+fn league() Address[Pool] do
+  db = ready()
+  call Run("drop table if exists teams, players, goals cascade") on db |> results.unwrap
+  orm.create(db, Team) |> results.unwrap
+  orm.create(db, Player) |> results.unwrap
+  orm.create(db, Goal) |> results.unwrap
+  for team in [Team(id: 1, name: "red", chief: Some(11)), Team(id: 2, name: "blue", chief: None), Team(id: 3, name: "none", chief: None)] do
+    orm.insert(db, Team, team) |> results.unwrap
+  end
+  for (number, name, team) in [(10, "ada", Some(1)), (11, "bob", Some(1)), (12, "eve", Some(2)), (13, "joe", None)] do
+    orm.insert(db, Player, Player(number:, name:, team:, is_fit: name != "bob")) |> results.unwrap
+  end
+  for (id, player, minute) in [(1, 11, Some(90)), (2, 11, None), (3, 12, Some(5))] do
+    orm.insert(db, Goal, Goal(id:, player:, minute:)) |> results.unwrap
+  end
+  db
+end
+
+fn pairs(found: Result[List[(Team, Player)], String]) List[(String, String)] do
+  found |> results.unwrap |> lists.map(both -> do
+    team, player = both
+    (team.name, player.name)
+  end)
+end
+
+fn open_pairs(found: Result[List[(Team, Option[Player])], String]) List[(String, String)] do
+  found |> results.unwrap |> lists.map(both -> do
+    team, player = both
+    (team.name, name_or(player))
+  end)
+end
+
+fn name_or(player: Option[Player]) String
+fn name_or(Some(player)), do: player.name
+fn name_or(None), do: "-"
+
+test "two tables at once" do
+  db = league()
+  teams = orm.from(Team) |> orm.order_by_desc(Team.name)
+  players = orm.from(Player) |> orm.order_by(Player.name)
+  both = orm.join(teams, players, Team.id, Player.team)
+  assert.equal(both |> orm.first(db), Ok(Some((Team(id: 1, name: "red", chief: Some(11)), Player(number: 10, name: "ada", team: Some(1))))))
+  assert.equal(both |> orm.all(db) |> pairs, [("red", "ada"), ("red", "bob"), ("blue", "eve")])
+  assert.equal(both |> orm.skip(1) |> orm.limit(1) |> orm.all(db) |> pairs, [("red", "bob")])
+  assert.equal(both |> orm.count(db), Ok(3))
+  all = orm.left_join(teams, players, Team.id, Player.team)
+  assert.equal(all |> orm.all(db) |> open_pairs, [("red", "ada"), ("red", "bob"), ("none", "-"), ("blue", "eve")])
+
+  # Conditions, `limit` and `skip` of a table apply before the join.
+  fit = players |> orm.where(Player.is_fit |> orm.equals(true)) |> orm.where_sql("name <> ?", "eve")
+  some = orm.from(Team) |> orm.where(Team.id |> orm.one_of([1, 2])) |> orm.order_by(Team.id)
+  assert.equal(orm.left_join(some, fit, Team.id, Player.team) |> orm.all(db) |> open_pairs, [("red", "ada"), ("blue", "-")])
+  assert.equal(orm.join(some |> orm.limit(1), players, Team.id, Player.team) |> orm.all(db) |> pairs, [("red", "ada"), ("red", "bob")])
+  assert.equal(orm.join(some, players |> orm.skip(1) |> orm.limit(2), Team.id, Player.team) |> orm.all(db) |> pairs, [("red", "bob"), ("blue", "eve")])
+  # With an order in raw SQL.
+  shortest = orm.from(Team) |> orm.order_by_sql("length(name), id")
+  assert.equal(orm.join(shortest, orm.from(Player) |> orm.order_by_sql("name desc"), Team.id, Player.team) |> orm.all(db) |> pairs, [("red", "bob"), ("red", "ada"), ("blue", "eve")])
+  # With a nullable field on the left side.
+  led = orm.from(Team) |> orm.order_by(Team.id) |> orm.left_join(players, Team.chief, Player.number)
+  assert.equal(led |> orm.all(db) |> open_pairs, [("red", "bob"), ("blue", "-"), ("none", "-")])
+end
+
+test "three tables at once" do
+  db = league()
+  teams = orm.from(Team) |> orm.order_by(Team.id)
+  players = orm.from(Player) |> orm.order_by(Player.number)
+  goals = orm.from(Goal) |> orm.order_by(Goal.id)
+  scored = teams |> orm.join(players, Team.id, Player.team) |> orm.join_second(goals, Player.number, Goal.player) |> orm.all(db) |> results.unwrap
+  assert.equal(lists.map(scored, row -> do
+    team, player, goal = row
+    (team.name, player.name, goal.minute)
+  end), [("red", "bob", Some(90)), ("red", "bob", None), ("blue", "eve", Some(5))])
+  open_ones = teams |> orm.join(players, Team.id, Player.team) |> orm.left_join_second(goals, Player.number, Goal.player)
+  assert.equal(open_ones |> orm.count(db), Ok(4))
+  first: Option[(Team, Player, Option[Goal])] = open_ones |> orm.first(db) |> results.unwrap
+  assert.equal(first, Some((Team(id: 1, name: "red", chief: Some(11)), Player(number: 10, name: "ada", team: Some(1)), None)))
+
+  chiefs = teams |> orm.left_join(players, Team.id, Player.team) |> orm.left_join_first(orm.from(Player), Team.chief, Player.number)
+  assert.equal(chiefs |> orm.all(db) |> results.unwrap |> lists.map(row -> do
+    team, player, chief = row
+    (team.name, name_or(player), name_or(chief))
+  end), [("red", "ada", "bob"), ("red", "bob", "bob"), ("blue", "eve", "-"), ("none", "-", "-")])
+  assert.equal(teams |> orm.join(players, Team.id, Player.team) |> orm.join_first(orm.from(Player), Team.chief, Player.number) |> orm.count(db), Ok(2))
+end
+
+test "what a join cannot do" do
+  db = league()
+  both = orm.from(Team) |> orm.join(orm.from(Player), Team.id, Player.team)
+  assert.is_true(both |> orm.where_sql("1 = 1") |> orm.all(db) |> results.unwrap_err |> strings.contains("before it is joined"))
+  assert.is_true(both |> orm.limit(1) |> orm.join_second(orm.from(Goal), Player.number, Goal.player) |> orm.count(db) |> results.unwrap_err |> strings.contains("after the last table"))
+  assert.is_true(both |> orm.delete_all(db) |> results.is_err)
+end
+
+test "rows by a key with other names" do
+  db = league()
+  groups = orm.from(Player) |> orm.order_by_desc(Player.number) |> orm.grouped(Player.team, [1, 3], db) |> results.unwrap
+  assert.equal(maps.get(groups, 1) |> options.unwrap |> lists.map(p -> p.name), ["bob", "ada"])
+  assert.equal(maps.get(groups, 3), Some([]))
+  named = orm.from(Team) |> orm.grouped(Team.name, ["red"], db) |> results.unwrap
+  assert.equal(maps.get(named, "red"), Some([Team(id: 1, name: "red", chief: Some(11))]))
+end
+
+struct Club do
+  id: Int
+  title: String
+end
+
+# Versions of the same table, as the struct changes over time.
+@orm.Table("members")
+struct Member1 do
+  id: Int
+  nick: String
+  old: Option[Int]
+  age: Int
+end
+
+@orm.Table("members")
+struct Member2 do
+  id: Int
+  nick: String
+  @orm.Index
+  age: Int
+  @orm.References("clubs(id)")
+  club: Option[Int]
+  points: Int = 7
+  motto: String = "it's ?"
+  @orm.Unique
+  code: Option[String]
+end
+
+@orm.Table("members")
+struct Member3 do
+  id: Int
+  nick: Int
+  age: Option[Int]
+  club: Int
+  points: Int = 7
+  motto: String = "it's ?"
+  @orm.Unique
+  code: Option[String]
+  email: String
+end
+
+fn no_tables() Address[Pool] do
+  db = open()
+  call Run("drop table if exists members, clubs, orm_steps cascade") on db |> results.unwrap
+  db
+end
+
+test "a plan makes tables, and then nothing" do
+  db = no_tables()
+  tables = [orm.schema(Club), orm.schema(Member2)]
+  first = orm.plan(db, tables) |> results.unwrap
+  assert.equal((lists.length(first.steps), first.hints), (3, []))
+  assert.equal(lists.last(first.steps), Some("create index \"members_age_index\" on \"members\" (\"age\")"))
+  # `plan` is a dry run.
+  assert.equal(orm.plan(db, tables), Ok(first))
+  assert.equal(orm.migrate(db, [orm.show(first)]), Ok(1))
+  assert.equal(orm.plan(db, tables) |> results.unwrap |> orm.show, "")
+
+  # `create` creates the same tables.
+  db = no_tables()
+  orm.create(db, Club) |> results.unwrap
+  orm.create(db, Member2) |> results.unwrap
+  orm.create(db, Member2) |> results.unwrap
+  assert.equal(orm.plan(db, tables) |> results.unwrap |> orm.show, "")
+  assert.is_true(orm.plan(db, [orm.schema(Member1), orm.schema(Member2)]) |> results.unwrap_err |> strings.contains("two of the structs"))
+end
+
+test "a plan brings a table along, and loses nothing" do
+  db = no_tables()
+  orm.create(db, Club) |> results.unwrap
+  orm.create(db, Member1) |> results.unwrap
+  ada = Member1(id: 1, nick: "ada", old: Some(5), age: 36)
+  orm.insert(db, Member1, ada) |> results.unwrap
+  changes = orm.plan(db, [orm.schema(Member2)]) |> results.unwrap
+  assert.equal(changes.steps, [
+    "alter table \"members\" add column \"club\" bigint references clubs(id)",
+    "alter table \"members\" add column \"points\" bigint not null default 7",
+    "alter table \"members\" add column \"motto\" text not null default 'it''s ?'",
+    "alter table \"members\" add column \"code\" text",
+    "create index \"members_age_index\" on \"members\" (\"age\")",
+    "create unique index \"members_code_key\" on \"members\" (\"code\")",
+  ])
+  says = text -> lists.any(changes.hints, h -> strings.contains(h, text))
+  assert.is_true(says("members.old is in no field"))
+  assert.is_true(says("rename column \"old\" to \"points\""))
+  assert.equal(orm.migrate(db, [orm.show(changes)]), Ok(1))
+  assert.equal(orm.find(db, Member2, 1), Ok(Some(Member2(id: 1, nick: "ada", age: 36, club: None, motto: "it's ?", code: None))))
+  # The column is kept until it is dropped explicitly.
+  assert.equal(orm.find(db, Member1, 1), Ok(Some(ada)))
+  after = orm.plan(db, [orm.schema(Member2)]) |> results.unwrap
+  assert.equal((after.steps, lists.length(after.hints)), ([], 1))
+  dropping = orm.plan_with_drops(db, [orm.schema(Member2)]) |> results.unwrap
+  assert.equal(dropping, orm.Plan(steps: ["alter table \"members\" drop column \"old\""], hints: []))
+  assert.equal(orm.migrate(db, [orm.show(changes), orm.show(dropping)]), Ok(1))
+  assert.equal(orm.plan(db, [orm.schema(Member2)]) |> results.unwrap |> orm.show, "")
+end
+
+test "what a plan leaves to somebody" do
+  db = no_tables()
+  orm.create(db, Club) |> results.unwrap
+  orm.create(db, Member2) |> results.unwrap
+  empty = orm.plan(db, [orm.schema(Member3)]) |> results.unwrap
+  assert.is_true(lists.any(empty.steps, s -> strings.contains(s, "add column \"email\" text not null")))
+  orm.insert(db, Member2, Member2(id: 1, nick: "ada", age: 36, club: None, code: None)) |> results.unwrap
+  changes = orm.plan(db, [orm.schema(Member3)]) |> results.unwrap
+  assert.equal(changes.steps, ["alter table \"members\" alter column \"age\" drop not null"])
+  for text in ["members.email is new, and the rows that are there need a value", "members.nick is text in the database, and bigint would fit its Int", "members.club can be NULL in the database"] do
+    assert.is_true(lists.any(changes.hints, h -> strings.starts_with(h, text)))
+  end
+  assert.is_true(orm.show(changes) |> strings.starts_with("-- members."))
+end

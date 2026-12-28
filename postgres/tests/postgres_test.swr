@@ -1,5 +1,5 @@
-# The same as `tests/sworm_test.swr`, with PostgreSQL. `./test.sh` starts one, and nobody else uses
-# it, as these make and drop tables.
+# The tests of `tests/sworm_test.swr` with PostgreSQL. They create and drop tables, so they need a
+# database of their own: `./test.sh` starts one.
 
 import assert
 import json
@@ -86,7 +86,7 @@ fn names(users: Result[List[User], String]) List[String], do: users |> results.u
 
 test "tables come from structs" do
   db = ready()
-  # A second time changes nothing.
+  # The second call has no effect.
   assert.equal(sworm.create(db, User), Ok())
   sql = "select column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '') || is_identity from information_schema.columns where table_name = $1 order by ordinal_position"
   users: Result[List[String], String] = call Query(sql, "users") on db
@@ -239,13 +239,13 @@ test "conditions from fields" do
   assert.equal(found(db, [User.name |> sworm.equals("x' or 1 = 1 --?")]), [])
   either = sworm.any_of([User.name |> sworm.equals("ada"), User.age |> sworm.more_than(50)])
   assert.equal(found(db, [either]), ["ada", "eve_1"])
-  # Where a NULL leaves it open, it is not true.
+  # A condition that is NULL is not true.
   assert.equal(found(db, [sworm.none_of([either])]), ["bob", "joe"])
   assert.equal(found(db, [sworm.none_of([either, sworm.is_null(User.age)])]), ["bob"])
   assert.equal(found(db, []) |> lists.length, 4)
   assert.equal(found(db, [sworm.any_of([])]), [])
   assert.equal(found(db, [sworm.none_of([])]) |> lists.length, 4)
-  # Along with SQL.
+  # Combined with raw SQL.
   mixed = sworm.from(User) |> sworm.where(User.age |> sworm.at_least(18)) |> sworm.where_sql("lower(name) = ?", "ada")
   assert.equal(mixed |> sworm.sql, "select \"id\", \"name\", \"email\", \"age\", \"role\", \"active\", \"tags\" from \"users\" where (\"age\" >= :v1) and (lower(name) = :v2)")
   assert.equal(mixed |> sworm.count(db), Ok(1))
@@ -352,16 +352,16 @@ test "two tables at once" do
   all = sworm.left_join(teams, players, Team.id, Player.team)
   assert.equal(all |> sworm.all(db) |> open_pairs, [("red", "ada"), ("red", "bob"), ("none", "-"), ("blue", "eve")])
 
-  # What is said about a table counts before the other one is there.
+  # Conditions, `limit` and `skip` of a table apply before the join.
   fit = players |> sworm.where(Player.is_fit |> sworm.equals(true)) |> sworm.where_sql("name <> ?", "eve")
   some = sworm.from(Team) |> sworm.where(Team.id |> sworm.one_of([1, 2])) |> sworm.order_by(Team.id)
   assert.equal(sworm.left_join(some, fit, Team.id, Player.team) |> sworm.all(db) |> open_pairs, [("red", "ada"), ("blue", "-")])
   assert.equal(sworm.join(some |> sworm.limit(1), players, Team.id, Player.team) |> sworm.all(db) |> pairs, [("red", "ada"), ("red", "bob")])
   assert.equal(sworm.join(some, players |> sworm.skip(1) |> sworm.limit(2), Team.id, Player.team) |> sworm.all(db) |> pairs, [("red", "bob"), ("blue", "eve")])
-  # An order in SQL too.
+  # With an order in raw SQL.
   shortest = sworm.from(Team) |> sworm.order_by_sql("length(name), id")
   assert.equal(sworm.join(shortest, sworm.from(Player) |> sworm.order_by_sql("name desc"), Team.id, Player.team) |> sworm.all(db) |> pairs, [("red", "bob"), ("red", "ada"), ("blue", "eve")])
-  # A field that can be empty on the left.
+  # With a nullable field on the left side.
   led = sworm.from(Team) |> sworm.order_by(Team.id) |> sworm.left_join(players, Team.chief, Player.number)
   assert.equal(led |> sworm.all(db) |> open_pairs, [("red", "bob"), ("blue", "-"), ("none", "-")])
 end
@@ -411,7 +411,7 @@ struct Club do
   title: String
 end
 
-# The same table, as a program has it later and later.
+# Versions of the same table, as the struct changes over time.
 @sworm.Table("members")
 struct Member1 do
   id: Int
@@ -459,12 +459,12 @@ test "a plan makes tables, and then nothing" do
   first = sworm.plan(db, tables) |> results.unwrap
   assert.equal((lists.length(first.steps), first.hints), (3, []))
   assert.equal(lists.last(first.steps), Some("create index \"members_age_index\" on \"members\" (\"age\")"))
-  # It only looks.
+  # `plan` is a dry run.
   assert.equal(sworm.plan(db, tables), Ok(first))
   assert.equal(sworm.migrate(db, [sworm.show(first)]), Ok(1))
   assert.equal(sworm.plan(db, tables) |> results.unwrap |> sworm.show, "")
 
-  # `create` makes the same.
+  # `create` creates the same tables.
   db = no_tables()
   sworm.create(db, Club) |> results.unwrap
   sworm.create(db, Member2) |> results.unwrap
@@ -493,7 +493,7 @@ test "a plan brings a table along, and loses nothing" do
   assert.is_true(says("rename column \"old\" to \"points\""))
   assert.equal(sworm.migrate(db, [sworm.show(changes)]), Ok(1))
   assert.equal(sworm.find(db, Member2, 1), Ok(Some(Member2(id: 1, nick: "ada", age: 36, club: None, motto: "it's ?", code: None))))
-  # The column is still there, until somebody asks for that.
+  # The column is kept until it is dropped explicitly.
   assert.equal(sworm.find(db, Member1, 1), Ok(Some(ada)))
   after = sworm.plan(db, [sworm.schema(Member2)]) |> results.unwrap
   assert.equal((after.steps, lists.length(after.hints)), ([], 1))

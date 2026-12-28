@@ -1,4 +1,4 @@
-# An ORM for SQLite and PostgreSQL: structs are tables, and rows are values of them.
+# An ORM for SQLite and PostgreSQL: structs are mapped to tables, and rows are decoded into structs.
 #
 # ```swarm
 # #| import sqlite
@@ -21,12 +21,12 @@
 # #| end
 # ```
 #
-# For PostgreSQL only the first line is another one, with the package `swarm-pg`:
+# For PostgreSQL only the first line differs. It uses the package `swarm-pg`:
 # `db = pg.connect("postgres://app:secret@localhost/shop")?`.
 #
-# Conditions are made from fields, so the compiler finds a wrong name or a value that does not fit.
-# `where_sql` takes SQL instead. Values always go in places, so nobody can break out of them.
-# Everything takes the address of a database, and that of a transaction is one too.
+# Conditions are built from fields, so a wrong name or a value of the wrong type is a compile error.
+# `where_sql` takes raw SQL instead. Values are always bound to placeholders, which prevents SQL
+# injection. Every function takes the address of a database or of a transaction.
 
 import bytes
 import json
@@ -41,7 +41,7 @@ import sqlite
 import strings
 import time
 
-## What takes statements: a database of `sqlite`, a pool of `pg`, and the transactions of both.
+## Executes statements: a database of `sqlite`, a pool of `pg`, and the transactions of both.
 pub protocol Store do
   on Run(sql: String) Result[Int, String]
   on Run[A](sql: String, values: A) Result[Int, String]
@@ -51,33 +51,32 @@ pub protocol Store do
   on Query[A, B](sql: String, values: B) Result[List[A], String]
 end
 
-## What the table of a struct is called. Without it, that is the name of the struct in small
-## letters with an s: `BlogPost` is in `blog_posts`.
+## The table name of a struct. The default is the name of the struct in snake case with an `s`:
+## `BlogPost` is stored in `blog_posts`.
 pub annotation Table(name: String)
 
-## The key of a table, by which `find`, `update` and `delete` know a row. Without it, that is
-## the field `id`.
+## The primary key of a table, which `find`, `update` and `delete` use. The default is the field `id`.
 pub annotation Key
 
-## What the column of a field is called, if it has another name there: `@sworm.Name("created_at")`.
+## The column name of a field, if it differs from the field name: `@sworm.Name("created_at")`.
 pub annotation Name(value: String)
 
-## No two rows have the same value here.
+## Adds a unique constraint to the column.
 pub annotation Unique
 
-## The database looks for values of this field, so it gets an index.
+## Creates an index on the column.
 pub annotation Index
 
-## The value is a key of another table: `@sworm.References("users(id)")`.
+## A foreign key: `@sworm.References("users(id)")`.
 pub annotation References(to: String)
 
-## A question to a table, which nobody has asked yet. `from` begins one.
+## A query that has not been executed yet. `from` creates one.
 pub struct Select[A] do
   # One for each table.
   sides: List[Side]
   most: Option[Int] = None
   skipped: Int = 0
-  # What cannot be asked. Whoever asks gets it as an Err.
+  # Why the query is invalid. Executing it returns this as an `Err`.
   wrong: Option[String] = None
 end
 
@@ -86,13 +85,13 @@ struct Side do
   columns: List[Column]
   conditions: List[Piece] = []
   order: List[Order] = []
-  # Of this table alone, before others are joined to it.
+  # Apply to this table alone, before it is joined.
   most: Option[Int] = None
   skipped: Int = 0
   on: Option[On] = None
 end
 
-# How a table is joined to one before it.
+# The join condition with one of the previous tables.
 struct On do
   own: String
   side: Int
@@ -101,30 +100,30 @@ struct On do
 end
 
 type Order =
-  # A column, and whether it has a Decimal.
+  # A column, and whether it is a Decimal.
   | By(column: (String, Bool), is_down: Bool)
   | BySql(text: String)
 
-# SQL with a `?` for each of its values.
+# An SQL fragment with a `?` for each of its values.
 struct Piece do
   sql: String
   values: List[Json] = []
-  # For each value, whether it is Bytes. As Json they are a text.
+  # For each value, whether it is Bytes, which are a base64 string in Json.
   are_bytes: List[Bool] = []
 end
 
-# ---- what a struct says about its table
+# ---- metadata of a struct
 
 struct Column do
   name: String
-  # What the database gives it back as, so it finds its field.
+  # The alias in the result, by which the value is assigned to its field.
   label: String
-  # The same where a value comes from the database as JSON, as with Postgres.
+  # The alias if the row is decoded from JSON, as with PostgreSQL.
   json_label: String
   field: reflection.Field
 end
 
-## The name of the table of a struct.
+## Returns the table name of a struct.
 pub fn table[A](of: Type[A]) String do
   match reflection.note(of, Table) do
     Some(name) -> name
@@ -133,7 +132,7 @@ pub fn table[A](of: Type[A]) String do
 end
 
 fn snake(name: String) String do
-  # A type with parameters, like `Page[User]`, is called like without.
+  # The type arguments of a generic type like `Page[User]` are not part of the name.
   start = options.unwrap_or(lists.first(strings.split(name, "[")), name)
   small = lists.map(strings.chars(start), c -> if strings.lower(c) == c do c else "_" + strings.lower(c) end) |> lists.join("")
   if strings.starts_with(small, "_") do lists.join(lists.drop(strings.chars(small), 1), "") else small end
@@ -157,8 +156,8 @@ end
 
 # ---- tables
 
-## Makes the table of a struct if it is not there. One that is there stays as it is: what
-## changes later is a matter for `migrate`.
+## Creates the table of a struct if it does not exist. An existing table is not changed: use `migrate`
+## for that.
 ##
 ## | A field | SQLite | PostgreSQL |
 ## | --- | --- | --- |
@@ -170,14 +169,14 @@ end
 ## | `Bytes` | `blob` | `bytea` |
 ## | `List[Int]` | | `bigint[]` |
 ##
-## An Option can be NULL. Other types are kept as a text, which fits for one whose shapes have no
-## parts. The default of a number or a Bool becomes that of the column. A key that is a whole number
-## is given by the database, if a row comes without one.
+## An Option is a nullable column. Other types are stored as text, which works for a sum type whose
+## variants have no fields. The default of a number or a Bool becomes the default of the column. An
+## integer primary key is generated by the database if the inserted row has none.
 pub fn create[A](db: Address[Store], of: Type[A]) Result[Void, String] do
   wanted = schema(of)
   dialect = dialect_of(db)?
   indexes = lists.filter(wanted.columns, c -> is_marked(c, wanted))
-  # An index is for a table that is new, as another one may not even have the column.
+  # Indexes are only created with a new table. An existing one may not even have the column.
   if not lists.is_empty(indexes) and not lists.is_empty(columns_there(db, wanted.table, dialect)?) do
     return Ok()
   end
@@ -201,7 +200,7 @@ fn index_text(table: String, column: String, kind: String, unless: String) Strin
   "create #{kind}index #{unless}#{quoted(name)} on #{quoted(table)} (#{quoted(column)})"
 end
 
-# Marked with `Index`, where nothing else makes one already.
+# Whether the field has `Index`, and no unique constraint or primary key that already creates one.
 fn is_marked(column: Column, wanted: Schema) Bool do
   options.is_some(reflection.note(column.field, Index)) and options.is_none(reflection.note(column.field, Unique)) and Some(column.name) != wanted.key
 end
@@ -215,7 +214,7 @@ end
 
 type Dialect = SQLite | Postgres
 
-# Only one of them knows this function. The other one says so, and nothing has happened.
+# Only PostgreSQL has this function. SQLite returns an error without side effects.
 fn dialect_of(db: Address[Store]) Result[Dialect, String] do
   version: Result[Option[String], String] = call First("select version()") on db
   match version do
@@ -243,7 +242,7 @@ fn line(column: Column, is_key: Bool, dialect: Dialect) String do
   lists.join(lists.filter(parts, p -> p != ""), " ")
 end
 
-# The type of a value, also if it can be missing.
+# The type of a field without its Option.
 fn bare_kind(kind: String) String, do: regex.replace(kind, r"^Option\[(.*)\]$", "$1")
 
 IN_SQLITE = {"Bool": "integer", "Float": "real", "F32": "real", "F64": "real", "Bytes": "blob"}
@@ -290,10 +289,10 @@ end
 
 fn quoted(name: String) String, do: "\"" + strings.replace(name, "\"", "\"\"") + "\""
 
-## Brings a database up to date: does every step that it has not seen yet, in their order, and
-## says how many those were. A step is SQL, and counts as a whole or not at all. If one fails, those
-## before it stay, and the next time goes on from there. In a transaction all of them count together.
-## Steps only ever get added at the end, as a database remembers which ones it has done.
+## Applies all migration steps that this database has not executed yet, in order, and returns how many
+## were applied. A step is SQL, and is atomic. If one fails, the previous ones stay applied, and the
+## next call continues from there. Inside a transaction, all steps are atomic together. Only append to
+## `steps`, as the database records which ones it has executed.
 pub fn migrate(db: Address[Store], steps: List[String]) Result[Int, String] do
   dialect = dialect_of(db)?
   call Run("create table if not exists sworm_steps (number integer primary key, sql text not null)") on db?
@@ -306,18 +305,19 @@ pub fn migrate(db: Address[Store], steps: List[String]) Result[Int, String] do
   new = lists.drop(steps, lists.length(known))
   for i, sql in new do
     number = lists.length(known) + i + 1
-    # First the number, so of two programs that begin at once only one does the step.
+    # The number is inserted first: if two programs migrate concurrently, only one executes the step.
     both = "insert into sworm_steps values (#{number}, '#{strings.replace(sql, "'", "''")}');\n#{sql}"
-    # Several statements at once are a whole in Postgres, and in SQLite with this around them.
+    # PostgreSQL executes several statements in an implicit transaction. SQLite needs a savepoint for
+    # that.
     whole = if dialect == SQLite do "savepoint sworm_step;\n#{both}\n;release sworm_step" else both end
     (call Run(whole) on db within time.infinity) |> results.map_err(why -> "step #{number}: #{why}")?
   end
   Ok(lists.length(new))
 end
 
-# ---- what is different
+# ---- schema diff
 
-## What a struct says about its table, for `plan`.
+## The table definition of a struct, for `plan`.
 pub struct Schema do
   table: String
   columns: List[Column]
@@ -326,16 +326,16 @@ end
 
 pub fn schema[A](of: Type[A]) Schema, do: Schema(table: table(of), columns: columns(of), key: key_of(of))
 
-## What `plan` found.
+## The result of `plan`.
 pub struct Plan do
-  ## Statements that make the tables as the structs are, in their order.
+  ## SQL statements that change the tables to match the structs, in order.
   steps: List[String]
-  ## What somebody has to look at, in words.
+  ## Differences that need a manual decision.
   hints: List[String]
 end
 
-## Compares the tables of a database with structs, and says what would have to happen. It only looks, and
-## does nothing itself:
+## Compares the tables of a database with structs, and returns the necessary changes. It is a dry run
+## and changes nothing:
 ##
 ## ```swarm
 ## #| import sworm
@@ -350,23 +350,23 @@ end
 ## #| end
 ## ```
 ##
-## What it prints can become the next step of `migrate`. Nothing in the steps loses data:
+## Use the printed SQL as the next step of `migrate`. The steps never lose data:
 ##
 ## | | |
 ## | --- | --- |
-## | a table that is not there | a step |
+## | a missing table | a step |
 ## | a new field: an Option, or one with a number, a Bool or a String as its default | a step |
-## | another new field | a step if the table is empty, or else a hint, as the rows need a value |
-## | `Unique` or `Index` | a step. The first one fails if there are rows with the same value |
-## | a field that became an Option | a step for Postgres, a hint for SQLite |
-## | an Option that became a value, another type, another key | a hint |
-## | a column that no field has | a hint. `plan_with_drops` makes a step of it |
+## | any other new field | a step if the table is empty, otherwise a hint, as the existing rows need a value |
+## | `Unique` or `Index` | a step. `Unique` fails if there are duplicate values |
+## | a field that became an Option | a step for PostgreSQL, a hint for SQLite |
+## | a field that is no longer an Option, another type, another primary key | a hint |
+## | a column without a field | a hint. `plan_with_drops` returns a step for it |
 ##
-## Defaults and `References` of a column that is there are not compared, and neither are tables without a
-## struct. A table that others refer to comes first in the list.
+## Not compared are defaults, `References` of existing columns, and tables without a struct. A table
+## that is referenced by others has to come first in the list.
 pub fn plan(db: Address[Store], schemas: List[Schema]) Result[Plan, String], do: plan(db, schemas, false)
 
-## The same, but a column that no field has is dropped, **with all that is in it**.
+## Like `plan`, but also drops columns without a field, **including their data**.
 pub fn plan_with_drops(db: Address[Store], schemas: List[Schema]) Result[Plan, String], do: plan(db, schemas, true)
 
 fn plan(db: Address[Store], schemas: List[Schema], drops: Bool) Result[Plan, String] do
@@ -381,7 +381,8 @@ fn plan(db: Address[Store], schemas: List[Schema], drops: Bool) Result[Plan, Str
   Ok(merged(parts))
 end
 
-## A plan as a text: its hints as comments, and then its steps, like a file for `migrate`.
+## Returns a plan as SQL: its hints as comments, followed by its steps. It can be used as a step of
+## `migrate`.
 pub fn show(plan: Plan) String do
   hints = lists.map(plan.hints, hint -> "-- " + strings.replace(hint, "\n", "\n-- ") + "\n")
   steps = lists.map(plan.steps, step -> step + ";\n")
@@ -394,7 +395,7 @@ fn step(sql: String) Plan, do: Plan(steps: [sql], hints: [])
 fn hint(text: String) Plan, do: Plan(steps: [], hints: [text])
 NOTHING = Plan(steps: [], hints: [])
 
-# A column as the database has it.
+# A column that exists in the database.
 struct There do
   name: String
   kind: String
@@ -402,7 +403,7 @@ struct There do
   is_key: Bool
 end
 
-# One column of an index. In SQLite, one that belongs to the table cannot be dropped alone.
+# One column of an index. In SQLite, an index that belongs to a constraint cannot be dropped on its own.
 struct Indexed do
   name: String
   column: Option[String]
@@ -471,7 +472,7 @@ end
 
 fn column_there(there: List[There], name: String, dialect: Dialect) Option[There], do: lists.find(there, t -> is_same(t.name, name, dialect))
 
-# SQLite does not care about small and capital letters in names.
+# Names are case-insensitive in SQLite.
 fn is_same(one: String, other: String, dialect: Dialect) Bool do
   one == other or dialect == SQLite and strings.lower(one) == strings.lower(other)
 end
@@ -508,7 +509,7 @@ fn new_plan(column: Column, look: Look) Plan do
   ]
   sql = "alter table #{quoted(look.table)} add column #{lists.filter(words, w -> w != "") |> lists.join(" ")}"
   name = "#{look.table}.#{column.name}"
-  # SQLite only takes a reference for rows that are there if it is NULL.
+  # SQLite can only add a foreign key to a table if the default of the column is NULL.
   is_fine = if to != None and look.dialect == SQLite do default == "" and is_open(column) else is_open(column) or default != "" end
   if is_fine do
     step(sql)
@@ -553,20 +554,20 @@ fn change_plan(column, Some(there), is_key, look) do
   merged([kind, null])
 end
 
-# Whether a field finds what it needs in a column of this type, also if `create` would take another one.
+# Whether the field can be stored in a column of this type, even if `create` would choose another one.
 fn fits(wanted: String, there: String, dialect: Dialect) Bool
 fn fits(wanted, there, Postgres) do
   if wanted == "numeric" do
     there == "numeric" or strings.starts_with(there, "numeric(")
   elsif wanted == "text" do
-    # Texts can be read from much that only looks like one.
+    # Many types can be decoded as strings, like `uuid` or `date`.
     not regex.matches(there, r"(smallint|integer|bigint|real|double precision|numeric.*|boolean|bytea|.*\[\])")
   else
     wanted == there
   end
 end
 
-# What counts in SQLite is only what the name of a type has in it.
+# SQLite only considers the type affinity, which is derived from the name of the type.
 fn fits(wanted, there, SQLite) do
   kind = affinity(strings.upper(there))
   kind == wanted or kind == "any"
@@ -611,7 +612,7 @@ fn index_plan(column: Column, wanted: Schema, look: Look) Plan do
   end
 end
 
-# A column that no field has.
+# A column without a field.
 fn left_plan(there: There, new: List[Column], look: Look, drops: Bool) Plan do
   name = "#{look.table}.#{there.name}"
   at = "alter table #{quoted(look.table)}"
@@ -621,7 +622,7 @@ fn left_plan(there: There, new: List[Column], look: Look, drops: Bool) Plan do
   change = if there.is_key or look.dialect == SQLite and lists.any(own, i -> not i.is_alone) do
     hint("#{name} is in no field. It belongs to a key of the table, so it stays")
   elsif drops do
-    # Postgres drops what is about a column along with it.
+    # PostgreSQL drops the indexes and constraints of a column with it.
     before = if look.dialect == SQLite do lists.map(own, i -> step("drop index if exists #{quoted(i.name)}")) else [] end
     merged(before + [step("#{at} drop column #{quoted(there.name)}")])
   else
@@ -631,14 +632,14 @@ fn left_plan(there: There, new: List[Column], look: Look, drops: Bool) Plan do
   merged(renames + [change])
 end
 
-# ---- one row
+# ---- single rows
 
-## Adds a row, and gives it back as the database has it. `row` is any struct whose fields are
-## columns of the table, so one without `id` lets the database choose that.
+## Inserts a row, and returns it as it is stored in the database. `row` is any struct whose fields are
+## columns of the table. If it has no `id`, the database generates one.
 pub fn insert[A, B](db: Address[Store], into: Type[A], row: B) Result[A, String] do
   given = columns(B)
   places = given |> lists.map(c -> ":" + c.label) |> lists.join(", ")
-  # A struct for a new row can leave the names to the one of the table.
+  # A struct for new rows can omit `Name`, and inherits the column names of the table.
   names = lists.map(given, c -> options.unwrap_or(lists.find(columns(into), t -> t.field.name == c.field.name) |> options.map(t -> t.name), c.name))
   sql = "insert into #{quoted(table(into))} (#{listed(names)}) values (#{places}) returning #{listed_of(into)}"
   added: Option[A] = call First(sql, row) on db?
@@ -651,14 +652,13 @@ fn listed_of[A](of: Type[A]) String do
   columns(of) |> lists.map(c -> if c.name == c.label do quoted(c.name) else "#{quoted(c.name)} as #{quoted(c.label)}" end) |> lists.join(", ")
 end
 
-## The row with this key, if there is one.
+## Returns the row with this primary key, or `None`.
 pub fn find[A, K](db: Address[Store], of: Type[A], key_value: K) Result[Option[A], String] do
   found: Option[A] = call First("select #{listed_of(of)} from #{quoted(table(of))} where #{quoted(key(of)?.name)} = :key", {"key": key_value}) on db?
   Ok(found)
 end
 
-## Writes all fields of a row that is there already, and gives it back. An `Err` if there is
-## none with its key.
+## Updates all columns of an existing row, and returns it. It is an `Err` if no row has its primary key.
 pub fn update[A](db: Address[Store], row: A) Result[A, String] do
   its_key = key(A)?
   id = its_key.name
@@ -670,43 +670,42 @@ pub fn update[A](db: Address[Store], row: A) Result[A, String] do
   options.ok_or(changed, "there is no row in #{table(A)} with this #{id}")
 end
 
-## Takes the row with this key away, and says whether it was there.
+## Deletes the row with this primary key, and returns whether it existed.
 pub fn delete[A, K](db: Address[Store], of: Type[A], key_value: K) Result[Bool, String] do
   count = call Run("delete from #{quoted(table(of))} where #{quoted(key(of)?.name)} = :key", {"key": key_value}) on db?
   Ok(count > 0)
 end
 
-# ---- many rows
+# ---- queries
 
-## All rows of a table, until something narrows it down.
+## Starts a query for all rows of a table.
 pub fn from[A](of: Type[A]) Select[A], do: Select(sides: [Side(table: table(of), columns: columns(of))])
 
-## Something that is true for some rows. It comes from a field and one of these functions, which go
-## into `where`:
+## A condition for `where`. It is built from a field and one of these functions:
 ##
 ## | | |
 ## | --- | --- |
-## | `User.name \|> equals("ada")` | the same value. `not_equals` is true for a NULL too |
-## | `User.age \|> more_than(18)` | and `at_least`, `less_than`, `at_most`, `between(18, 65)` |
-## | `User.id \|> one_of([1, 2])` | one of these values |
-## | `User.name \|> like("a%")` | `%` stands for any text, and `_` for one character |
-## | `is_null(User.age)` | and `is_not_null` |
-## | `any_of([one, other])` | and `all_of`, `none_of` |
+## | `User.name \|> equals("ada")` | equality. `not_equals` also matches NULL |
+## | `User.age \|> more_than(18)` | comparison, also `at_least`, `less_than`, `at_most`, `between(18, 65)` |
+## | `User.id \|> one_of([1, 2])` | `in (...)` |
+## | `User.name \|> like("a%")` | pattern matching: `%` matches any string, and `_` a single character |
+## | `is_null(User.age)` | also `is_not_null` |
+## | `any_of([one, other])` | logical or, also `all_of`, `none_of` |
 pub struct Condition[A] do
   text: Piece
 end
 
-## Only the rows for which this is true. Several of them all have to be.
+## Filters the rows by a condition. Several calls are combined with `and`.
 pub fn where[A](query: Select[A], condition: Condition[A]) Select[A] do
   narrowed(query, condition.text)
 end
 
-## The same with SQL, for what the functions here do not have.
+## Filters the rows by a condition in raw SQL.
 pub fn where_sql[A](query: Select[A], condition: String) Select[A], do: narrowed(query, Piece(sql: condition))
 
-## SQL with values, which go in the places of the condition: a tuple or a list fills every `?` in its
-## order, and one value fills the only one. A `??` is a `?` of the database, as Postgres has it for
-## `jsonb`.
+## Filters the rows by a condition in raw SQL, with bound `values`: a tuple or a list fills every `?` in
+## order, and a single value fills the only one. `??` is an escaped `?`, for the `jsonb` operators of
+## PostgreSQL.
 pub fn where_sql[A, V](query: Select[A], condition: String, values: V) Select[A] do
   more = match json.from(values) do
     Array(items) -> items
@@ -720,7 +719,7 @@ fn narrowed[A](query: Select[A], text: Piece) Select[A] do
   changed(query, side -> side with (conditions: side.conditions + [text]))
 end
 
-# Conditions and orders belong to one table, and come before it is joined.
+# Conditions and orders belong to a single table, so they have to come before a join.
 fn changed[A](query: Select[A], f: fn(Side) Side) Select[A] do
   match query.sides do
     [side] -> query with (sides: [f(side)])
@@ -728,7 +727,7 @@ fn changed[A](query: Select[A], f: fn(Side) Side) Select[A] do
   end
 end
 
-# The type of each of these values: `(Int, Bytes)` has one for each, and `List[Bytes]` the same for all.
+# The type of each value: `(Int, Bytes)` has one for each, and `List[Bytes]` the same one for all.
 fn kinds(name: String, values: List[Json]) List[String] do
   if strings.starts_with(name, "List[") do
     kind = regex.replace(name, r"^List\[(.*)\]$", "$1")
@@ -758,12 +757,12 @@ fn in_hex(["?" | more], [true | rest]), do: ["unhex(", "?", ")"] + in_hex(more, 
 fn in_hex(["?" | more], [_ | rest]), do: ["?" | in_hex(more, rest)]
 fn in_hex([part | more], are_bytes), do: [part | in_hex(more, are_bytes)]
 
-# Texts, names in quotes and comments can have a `?` in them too.
+# A `?` in string literals, quoted identifiers and comments is not a placeholder.
 TOKEN = "(?s:'(?:[^']|'')*'|\"[^\"]*\"|--[^\n]*|/\\*.*?\\*/|\\?\\?|[^'\"?/-]+|.)"
 
 fn parts_of(sql: String) List[String], do: regex.find_all(sql, TOKEN) |> lists.map(m -> m.text)
 
-# Every `?` gets a name, which both databases know, in the order of the values.
+# Replaces every `?` with a named placeholder, which both databases support, in the order of the values.
 fn with_names(sql: String) String, do: parts_of(sql) |> numbered(1) |> lists.join("")
 
 fn numbered(parts: List[String], next_one: Int) List[String]
@@ -772,10 +771,10 @@ fn numbered(["?" | more], n), do: [":v#{n}" | numbered(more, n + 1)]
 fn numbered(["??" | more], n), do: ["?" | numbered(more, n)]
 fn numbered([part | more], n), do: [part | numbered(more, n)]
 
-## The rows where this field has this value. For those without a value there is `is_null`.
+## Matches rows where the field equals `value`. Use `is_null` for NULL.
 pub fn equals[A, B](field: FieldOf[A, B], value: B) Condition[A], do: compared(field, "=", value)
 
-## The rows where it has another value, or none at all.
+## Matches rows where the field has another value, or is NULL.
 pub fn not_equals[A, B](field: FieldOf[A, B], value: B) Condition[A], do: compared(field, "is distinct from", value)
 
 pub fn more_than[A, B](field: FieldOf[A, B], value: B) Condition[A], do: compared(field, ">", value)
@@ -783,10 +782,10 @@ pub fn at_least[A, B](field: FieldOf[A, B], value: B) Condition[A], do: compared
 pub fn less_than[A, B](field: FieldOf[A, B], value: B) Condition[A], do: compared(field, "<", value)
 pub fn at_most[A, B](field: FieldOf[A, B], value: B) Condition[A], do: compared(field, "<=", value)
 
-## From the first to the last value, both of them included.
+## Matches rows where the field is between `lowest` and `highest`, both inclusive.
 pub fn between[A, B](field: FieldOf[A, B], lowest: B, highest: B) Condition[A], do: all_of([at_least(field, lowest), at_most(field, highest)])
 
-## The rows where the field has one of these values. With no values, there are no rows.
+## Matches rows where the field is one of `values`. An empty list matches no rows.
 pub fn one_of[A, B](field: FieldOf[A, B], values: List[B]) Condition[A] do
   if lists.is_empty(values) do
     return Condition(text: Piece(sql: "1 = 0"))
@@ -799,24 +798,24 @@ pub fn one_of[A, B](field: FieldOf[A, B], values: List[B]) Condition[A] do
   ))
 end
 
-## A text that looks like this: `%` stands for any text, `_` for one character, and `\\` before one of
-## them for itself. SQLite takes `a` and `A` for the same here, and Postgres does not.
+## Matches strings by a pattern: `%` matches any string, `_` a single character, and `\\` escapes them.
+## It is case-insensitive for ASCII letters in SQLite, and case-sensitive in PostgreSQL.
 pub fn like[A](field: FieldOf[A, String], pattern: String) Condition[A] do
   Condition(text: Piece(sql: "#{quoted(column_of(field))} like ? escape '\\'", values: [Text(pattern)], are_bytes: [false]))
 end
 
-## The rows where the field has no value.
+## Matches rows where the field is NULL.
 pub fn is_null[A, B](field: FieldOf[A, B]) Condition[A], do: Condition(text: Piece(sql: quoted(column_of(field)) + " is null"))
 
 pub fn is_not_null[A, B](field: FieldOf[A, B]) Condition[A], do: Condition(text: Piece(sql: quoted(column_of(field)) + " is not null"))
 
-## All of these are true. If there are none, that is so for every row.
+## Logical and. An empty list matches every row.
 pub fn all_of[A](conditions: List[Condition[A]]) Condition[A], do: Condition(text: together(lists.map(conditions, c -> c.text), "and", "1 = 1"))
 
-## At least one of these is true. If there are none, that is so for no row.
+## Logical or. An empty list matches no rows.
 pub fn any_of[A](conditions: List[Condition[A]]) Condition[A], do: Condition(text: together(lists.map(conditions, c -> c.text), "or", "1 = 0"))
 
-## None of these is true: they are false, or a NULL leaves it open.
+## Matches rows for which none of the conditions is true, so each is false or NULL.
 pub fn none_of[A](conditions: List[Condition[A]]) Condition[A] do
   any = any_of(conditions).text
   Condition(text: any with (sql: "(#{any.sql}) is not true"))
@@ -832,7 +831,8 @@ fn column_of[A, B](field: FieldOf[A, B]) String do
   options.unwrap_or(reflection.note(field, Name), options.unwrap_or(reflection.note(field, sqlite.Name), field.name))
 end
 
-# A Decimal is a text in SQLite, and as one `9` is more than `10`. As Json it would lose digits.
+# SQLite stores a Decimal as text, where `9` is greater than `10`. As a Json number it would lose
+# digits.
 fn to_compare(column: String, kind: String) String, do: if kind == "Decimal" do "cast(#{quoted(column)} as numeric)" else quoted(column) end
 fn place_for(kind: String) String, do: if kind == "Decimal" do "cast(? as numeric)" else "?" end
 fn as_value[B](value: B) Json, do: if reflection.name(B) == "Decimal" do Text(strings.from(value)) else json.from(value) end
@@ -853,30 +853,30 @@ fn glued(texts: List[Piece], between: String) Piece do
   )
 end
 
-## The rows in the order of a field, from the smallest value. A second one counts where the
-## first finds no difference. Rows without a value come first with SQLite, and last with Postgres.
+## Sorts by a field in ascending order. Further calls add secondary sort keys. NULL comes first in
+## SQLite, and last in PostgreSQL.
 pub fn order_by[A, B](query: Select[A], field: FieldOf[A, B]) Select[A], do: ordered(query, By(order_of(field), false))
 
-## The same from the largest value.
+## Sorts by a field in descending order.
 pub fn order_by_desc[A, B](query: Select[A], field: FieldOf[A, B]) Select[A], do: ordered(query, By(order_of(field), true))
 
-## An order in SQL, like `"lower(name), id desc"`.
+## Sorts by an expression in raw SQL, like `"lower(name), id desc"`.
 pub fn order_by_sql[A](query: Select[A], order: String) Select[A], do: ordered(query, BySql(order))
 
 fn ordered[A](query: Select[A], order: Order) Select[A], do: changed(query, side -> side with (order: side.order + [order]))
 
 fn order_of[A, B](field: FieldOf[A, B]) (String, Bool), do: (column_of(field), reflection.name(B) == "Decimal")
 
-## At most so many rows.
+## Returns at most `count` rows.
 pub fn limit[A](query: Select[A], count: Int) Select[A], do: query with (most: Some(count))
 
-## Leaves out so many rows at the start.
+## Skips the first `count` rows (`offset`).
 pub fn skip[A](query: Select[A], count: Int) Select[A], do: query with (skipped: count)
 
 # ---- joins
 
-## Two tables at once: each row with those of the other table that have the same value in a
-## field. A row that has none is left out.
+## An inner join: returns each row together with every row of `other` that has the same value in the
+## joined field. Rows without a match are omitted.
 ##
 ## ```swarm
 ## #| import sworm
@@ -898,35 +898,37 @@ pub fn skip[A](query: Select[A], count: Int) Select[A], do: query with (skipped:
 ## #| end
 ## ```
 ##
-## Conditions, `limit` and `skip` of a table count before it is joined, and `limit` and `skip` after
-## that count for all together. The rows are in the order of the first table, and then of the next.
+## Conditions, `limit` and `skip` of a table apply before the join. `limit` and `skip` after the join
+## apply to its result. The rows are sorted by the order of the first table, and then by the order of
+## the next.
 pub fn join[A, B, K](query: Select[A], other: Select[B], field: FieldOf[A, K], its: FieldOf[B, K]) Select[(A, B)] do
   joined(query, other, 0, column_of(field), column_of(its), false)
 end
 
-## The same, but a row that has no other one is there too, with `None`.
+## A left join: rows without a match are returned with `None`.
 pub fn left_join[A, B, K](query: Select[A], other: Select[B], field: FieldOf[A, K], its: FieldOf[B, K]) Select[(A, Option[B])] do
   joined(query, other, 0, column_of(field), column_of(its), true)
 end
 
-## A third table, which belongs to the first one:
-## `sworm.from(User) |> sworm.join(posts, User.id, Post.author) |> sworm.join_first(teams, User.team, Team.id)`.
-## For more than that there is SQL, with columns called `0.id` and `1?.id`.
+## Joins a third table with the first one:
+## `sworm.from(User) |> sworm.join(posts, User.id, Post.author) |> sworm.join_first(teams, User.team,
+## Team.id)`.
+## Use raw SQL for more tables, with column aliases like `0.id` and `1?.id`.
 pub fn join_first[A, B, C, K](query: Select[(A, B)], other: Select[C], field: FieldOf[A, K], its: FieldOf[C, K]) Select[(A, B, C)] do
   joined(query, other, 0, column_of(field), column_of(its), false)
 end
 
-## The same, with `None` where there is no such row.
+## Like `join_first`, but as a left join, with `None` for rows without a match.
 pub fn left_join_first[A, B, C, K](query: Select[(A, B)], other: Select[C], field: FieldOf[A, K], its: FieldOf[C, K]) Select[(A, B, Option[C])] do
   joined(query, other, 0, column_of(field), column_of(its), true)
 end
 
-## A third table, which belongs to the second one.
+## Joins a third table with the second one.
 pub fn join_second[A, B, C, K](query: Select[(A, B)], other: Select[C], field: FieldOf[B, K], its: FieldOf[C, K]) Select[(A, B, C)] do
   joined(query, other, 1, column_of(field), column_of(its), false)
 end
 
-## The same, with `None` where there is no such row.
+## Like `join_second`, but as a left join, with `None` for rows without a match.
 pub fn left_join_second[A, B, C, K](query: Select[(A, B)], other: Select[C], field: FieldOf[B, K], its: FieldOf[C, K]) Select[(A, B, Option[C])] do
   joined(query, other, 1, column_of(field), column_of(its), true)
 end
@@ -938,7 +940,7 @@ fn joined[A, B, C](query: Select[A], other: Select[B], side: Int, its: String, o
   Select(sides: closed(query) + next_side, wrong:)
 end
 
-# From here on, `limit` and `skip` of a single table belong to it.
+# Before a join, moves `limit` and `skip` of the query to its single table.
 fn closed[A](query: Select[A]) List[Side] do
   match query.sides do
     [side] -> [side with (most: query.most, skipped: query.skipped)]
@@ -946,9 +948,9 @@ fn closed[A](query: Select[A]) List[Side] do
   end
 end
 
-# ---- questions as SQL
+# ---- SQL generation
 
-# More than any table has, as one database cannot leave out rows without a limit.
+# The maximum of an Int, as SQLite has no `offset` without a `limit`.
 EVERYTHING = 9_223_372_036_854_775_807
 
 fn cut_off(most: Option[Int], skipped: Int) String do
@@ -980,7 +982,7 @@ fn order_text(order: Order, before: String) String do
   end
 end
 
-# What a whole question is about: the rows, or each with the value of a column before it.
+# The SQL of a query. With `keyed`, each row is preceded by the value of that column.
 fn text_of[A](query: Select[A], keyed: Option[String], is_json: Bool) Piece do
   match query.sides do
     [side] -> do
@@ -1025,7 +1027,7 @@ fn outer_order(side: Side, before: String) List[String] do
   if lists.any(side.order, is_sql) do [before + RANK] else lists.map(side.order, order -> order_text(order, before)) end
 end
 
-# One table of a join. SQL that somebody wrote knows its columns by their own names, so it stands inside.
+# One table of a join. Raw SQL uses unqualified column names, so it goes into a subquery.
 fn source(side: Side, name: String) Piece do
   rank = if lists.any(side.order, is_sql) do ", rank() over (#{strings.trim(in_order(side))}) as #{RANK}" else "" end
   cut = cut_off(side.most, side.skipped)
@@ -1048,14 +1050,15 @@ fn listed_as(side: Side, before: String, part: String, is_json: Bool) String do
   end) |> lists.join(", ")
 end
 
-# Whether fields inside of a tuple are called as in JSON. Only asks if that makes a difference.
+# Whether the aliases of structs in a tuple are their JSON names. Only asks the database if the names
+# differ.
 fn wants_json[A](query: Select[A], db: Address[Store]) Result[Bool, String] do
   makes_one = lists.any(query.sides, side -> lists.any(side.columns, c -> c.label != c.json_label))
   if makes_one do Ok(dialect_of(db)? == Postgres) else Ok(false) end
 end
 
-# A statement as this database needs it. A text is never the same as Bytes in SQLite, so there they
-# go as a text in hex, and the statement makes Bytes of it. Postgres knows what a place is for.
+# Prepares a statement for this database. In SQLite, text never equals a blob, so Bytes are bound as hex
+# and converted with `unhex`. PostgreSQL infers the types of placeholders.
 fn ready[A](query: Select[A], text: Piece, db: Address[Store]) Result[(String, Map[String, Json]), String] do
   match query.wrong do
     Some(why) -> return Err(why)
@@ -1063,7 +1066,7 @@ fn ready[A](query: Select[A], text: Piece, db: Address[Store]) Result[(String, M
   end
   parts = parts_of(text.sql)
   places = lists.filter(parts, p -> p == "?") |> lists.length
-  # One without a value would be NULL silently.
+  # SQLite would silently treat a missing value as NULL.
   if places != lists.length(text.values) do
     return Err("the conditions have #{places} places for values, and got #{lists.length(text.values)}")
   end
@@ -1079,7 +1082,7 @@ fn ready[A](query: Select[A], text: Piece, db: Address[Store]) Result[(String, M
   Ok((numbered(parts, 1) |> lists.join(""), values))
 end
 
-## The SQL of a question, to see what it does.
+## Returns the SQL of a query, for debugging.
 pub fn sql[A](query: Select[A]) String do
   match query.wrong do
     Some(why) -> "-- " + why
@@ -1087,7 +1090,7 @@ pub fn sql[A](query: Select[A]) String do
   end
 end
 
-## The rows, as values of the struct. Those of a join are tuples.
+## Executes the query, and returns all rows as structs. The rows of a join are tuples.
 pub fn all[A](query: Select[A], db: Address[Store]) Result[List[A], String] do
   statement, values = ready(query, text_of(query, None, is_joined(query) and wants_json(query, db)?), db)?
   call Query(statement, values) on db
@@ -1095,13 +1098,13 @@ end
 
 fn is_joined[A](query: Select[A]) Bool, do: lists.length(query.sides) > 1
 
-## The first row, if there is any.
+## Executes the query, and returns the first row, or `None`.
 pub fn first[A](query: Select[A], db: Address[Store]) Result[Option[A], String] do
-  # `limit(0)` leaves nothing to be the first.
+  # `limit(0)` has no first row.
   Ok(lists.first(query |> limit(math.min(options.unwrap_or(query.most, 1), 1)) |> all(db)?))
 end
 
-## How many rows there are.
+## Returns the number of rows.
 pub fn count[A](query: Select[A], db: Address[Store]) Result[Int, String] do
   text = text_of(query, None, false)
   statement, values = ready(query, text with (sql: "select count(*) from (#{text.sql}) as found"), db)?
@@ -1109,7 +1112,7 @@ pub fn count[A](query: Select[A], db: Address[Store]) Result[Int, String] do
   Ok(options.unwrap_or(number, 0))
 end
 
-## Takes all of these rows away, and says how many there were.
+## Deletes all matching rows, and returns how many were deleted.
 pub fn delete_all[A](query: Select[A], db: Address[Store]) Result[Int, String] do
   match query.sides do
     [side] when query.most == None and query.skipped == 0 -> do
@@ -1121,14 +1124,14 @@ pub fn delete_all[A](query: Select[A], db: Address[Store]) Result[Int, String] d
   end
 end
 
-## The rows that belong to each of these keys, with a single question for all of them:
+## Returns the rows for each of `keys`, with a single query, which avoids the N+1 problem:
 ## `sworm.from(Post) |> sworm.grouped(Post.author, ids, db)`. A key without rows has an empty list.
 pub fn grouped[A, K](query: Select[A], field: FieldOf[A, K], keys: List[K], db: Address[Store]) Result[Map[K, List[A]], String] do
   empty: Map[K, List[A]] = lists.map(keys, k -> (k, [])) |> maps.from
   query = where(query, one_of(field, keys))
   statement, values = ready(query, text_of(query, Some(column_of(field)), wants_json(query, db)?), db)?
   rows: List[(K, A)] = call Query(statement, values) on db?
-  # From the end, as adding at the front of a list is quick.
+  # In reverse, as prepending to a list is O(1).
   Ok(lists.reverse(rows) |> lists.reduce(empty, (groups, (k, row)) -> do
     maps.put(groups, k, [row | options.unwrap_or(maps.get(groups, k), [])])
   end))

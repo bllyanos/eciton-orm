@@ -1,12 +1,12 @@
 #!/bin/sh
-# Runs all tests: those with SQLite, and those with a Postgres of its own in Docker, which is gone
+# Runs all tests: with SQLite, and with a temporary PostgreSQL container in Docker, which is removed
 # afterwards.
 #
-#   ./test.sh                 the usual version
-#   ./test.sh postgres:18     another one
+#   ./test.sh                 the default version
+#   ./test.sh postgres:18     another image
 #
-# SWARM is the swarm to use, CPUS the cores that all of it may take, like `11` or `0-3`, and PG a
-# folder with swarm-pg, to try a version of it that is not out yet.
+# Environment variables: SWARM is the swarm executable, CPUS the cores to use, like `11` or `0-3`, and
+# PG a folder with swarm-pg, to test against an unreleased version of it.
 set -e
 cd "$(dirname "$0")"
 image=${1:-postgres:17-alpine}
@@ -19,7 +19,7 @@ name=sworm-$$
 trap 'docker rm -f -v "$name" >/dev/null 2>&1; rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM
 
-# A project that uses both packages, as sworm itself does not need the one for Postgres.
+# A project that depends on both packages, as sworm itself does not depend on swarm-pg.
 mkdir -p "$work/packages/sworm"
 cp -r swarm.toml src "$work/packages/sworm"
 cp -r postgres/tests "$work"
@@ -34,7 +34,7 @@ fi
 docker run -d --name "$name" ${CPUS:+--cpuset-cpus "$CPUS"} --memory 512m -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=secret \
   "$image" -c fsync=off -c shared_buffers=32MB >/dev/null
 port=$(docker port "$name" 5432 | head -1 | sed 's/.*://')
-# While it sets itself up, it only listens inside.
+# During initialization, the server does not listen on TCP yet.
 tries=0
 until docker exec "$name" pg_isready -q -h 127.0.0.1 -U postgres; do
   tries=$((tries + 1))

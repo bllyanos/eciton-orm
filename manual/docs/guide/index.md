@@ -23,8 +23,8 @@ It works with two databases:
 It does not track changes of objects, has no lazy relations, no callbacks before or after saving, and no validation. For
 the last one there is the module [`validations`](https://terium.editiano.com/guide/data.html) of the standard library.
 
-> **It is an experiment.** The API can change with every version, just like that of Tetramorium. These pages are about version 0.7,
-> which needs Tetramorium 0.6.
+> **It is an experiment.** The API can change with every version, just like that of Tetramorium. These pages are about version 0.8,
+> which needs Tetramorium 0.7.
 
 ## How to read this
 

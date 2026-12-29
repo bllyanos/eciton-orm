@@ -3,7 +3,7 @@
 An ORM for [Tetramorium](https://github.com/bllyanos/tetramorium-lang), with support for SQLite and PostgreSQL. Structs are mapped to
 tables, queries are type-checked at compile time, and schema changes are generated as SQL migrations.
 
-**Status: experimental**, like Tetramorium itself. The API can change with every version. It needs Tetramorium 0.6.
+**Status: experimental**, like Tetramorium itself. The API can change with every version. It needs Tetramorium 0.7.
 
 **[Documentation](https://terium.editiano.com/orm/)**: a guide, both databases, and the whole API
 
@@ -160,7 +160,7 @@ everybody = orm.left_join(adults, posts, User.id, Post.author) |> orm.all(db)?  
 
 ## Schema changes
 
-A change of a struct becomes a migration, which is a file with SQL. This needs Tetramorium 0.7:
+A change of a struct becomes a migration, which is a file with SQL:
 
 ```sh
 terium do orm.init        # once: two scripts, and the folder `migrations`
@@ -212,9 +212,9 @@ terium test       # with SQLite
 ```
 
 `manual/make.sh` makes the [documentation](https://terium.editiano.com/orm/) out of `manual/docs`, and runs all code in it, with a PostgreSQL in Docker
-too. That needs a Tetramorium newer than 0.6.0.
+too.
 
-`./test.sh postgres:18` uses another PostgreSQL image. A release is a Git tag like `v0.7.0`, with the same version in
+`./test.sh postgres:18` uses another PostgreSQL image. A release is a Git tag like `v0.8.0`, with the same version in
 `terium.toml`.
 
 ## License

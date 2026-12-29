@@ -6,8 +6,6 @@ commit it. On every database, each migration runs exactly once.
 
 This chapter first shows what you do for a new column, and then what happens with changes that are not that simple.
 
-> Generating migrations needs Tetramorium 0.7. With 0.6, use [`plan`](#comparing-with-a-database).
-
 ## Setting it up
 
 ```sh

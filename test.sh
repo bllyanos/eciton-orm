@@ -28,7 +28,7 @@ if [ -n "$PG" ]; then
   mkdir "$work/packages/pg"
   cp -r "$PG/terium.toml" "$PG/src" "$work/packages/pg"
 else
-  (cd "$work" && $run add git@github.com:bllyanos/tetramorium-pg.git)
+  (cd "$work" && $run add github.com/bllyanos/tetramorium-pg)
 fi
 
 docker run -d --name "$name" ${CPUS:+--cpuset-cpus "$CPUS"} --memory 512m -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=secret \

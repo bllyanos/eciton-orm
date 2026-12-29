@@ -3,7 +3,7 @@
 An ORM for [Tetramorium](https://github.com/bllyanos/tetramorium-lang), with support for SQLite and PostgreSQL. Structs are mapped to
 tables, queries are type-checked at compile time, and schema changes are generated as SQL migrations.
 
-**Status: experimental**, like Tetramorium itself. The API can change with every version. It needs Tetramorium 0.5.
+**Status: experimental**, like Tetramorium itself. The API can change with every version. It needs Tetramorium 0.6.
 
 ## Installation
 
@@ -194,7 +194,7 @@ terium test       # with SQLite
 ./test.sh        # and with a PostgreSQL in Docker too
 ```
 
-`./test.sh postgres:18` uses another PostgreSQL image. A release is a Git tag like `v0.6.0`, with the same version in
+`./test.sh postgres:18` uses another PostgreSQL image. A release is a Git tag like `v0.7.0`, with the same version in
 `terium.toml`.
 
 ## License

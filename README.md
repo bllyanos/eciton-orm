@@ -3,7 +3,7 @@
 An ORM for [Amerta](https://github.com/bllyanos/amerta-lang), with support for SQLite and PostgreSQL. Structs are mapped to
 tables, queries are type-checked at compile time, and schema changes are generated as SQL migrations.
 
-**Status: experimental**, like Amerta itself. The API can change with every version. It needs Amerta 0.4.
+**Status: experimental**, like Amerta itself. The API can change with every version. It needs Amerta 0.5.
 
 ## Installation
 
@@ -194,7 +194,7 @@ amerta test       # with SQLite
 ./test.sh        # and with a PostgreSQL in Docker too
 ```
 
-`./test.sh postgres:18` uses another PostgreSQL image. A release is a Git tag like `v0.5.0`, with the same version in
+`./test.sh postgres:18` uses another PostgreSQL image. A release is a Git tag like `v0.6.0`, with the same version in
 `amerta.toml`.
 
 ## License

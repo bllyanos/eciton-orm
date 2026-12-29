@@ -1,0 +1,234 @@
+import assert
+import files
+import lists
+import maps
+import options
+import orm
+import paths
+import pg
+import random
+import results
+import strings
+import system
+
+# The same table in several versions of a program.
+
+@orm.Table("clubs")
+struct Club do
+  id: Int
+  name: String
+end
+
+@orm.Table("books")
+struct Book1 do
+  id: Int
+  title: String
+  @orm.Unique
+  isbn: String
+end
+
+@orm.Table("books")
+struct Book2 do
+  id: Int
+  title: String
+  @orm.Unique
+  isbn: String
+  @orm.Index
+  stars: Int = 0
+  @orm.References("clubs(id)")
+  club: Option[Int]
+  motto: String = "it's ?"
+end
+
+@orm.Table("books")
+struct Book3 do
+  id: Int
+  name: String
+  @orm.Unique
+  isbn: String
+  stars: Int = 0
+  @orm.References("clubs(id)")
+  club: Option[Int]
+  @orm.Unique
+  code: Option[String]
+end
+
+@orm.Table("novels")
+struct Novel do
+  id: Int
+  name: String
+  @orm.Unique
+  isbn: String
+  stars: Int = 0
+  @orm.References("clubs(id)")
+  club: Option[Int]
+  @orm.Unique
+  code: Option[String]
+end
+
+@orm.Table("books")
+struct Paged do
+  id: Int
+  title: String
+  @orm.Unique
+  isbn: String
+  pages: Int
+end
+
+@orm.Table("books")
+struct Retyped do
+  id: Int
+  title: Float
+  @orm.Unique
+  isbn: String
+end
+
+fn at(database: String) Address[Pool] do
+  server = strings.replace(options.unwrap_or(system.env("PG_PLACE"), "localhost:5432/postgres"), "/postgres", "")
+  pg.connect("postgres://postgres:secret@#{server}/#{database}?pool=2") |> results.unwrap
+end
+
+# A database of its own, as tests run at the same time.
+fn empty() Address[Pool] do
+  name = "made_#{random.int(1, 1000000000)}"
+  call Run("create database " + name) on at("postgres") |> results.unwrap
+  at(name)
+end
+
+@orm.Table("books")
+struct Loose do
+  id: Int
+  title: String
+  isbn: String
+end
+
+fn folder() String, do: files.temp_folder() |> results.unwrap |> paths.join("migrations")
+
+fn made(folder: String) Map[String, Bytes] do
+  files.list(folder) |> results.unwrap |> lists.map(name -> (name, files.read_bytes(paths.join(folder, name)) |> results.unwrap)) |> maps.from
+end
+
+fn sql(folder: String, name: String) String, do: files.read(paths.join(folder, name)) |> results.unwrap
+
+fn names(folder: String) List[String], do: files.list(folder) |> results.unwrap |> lists.sort
+
+fn write(folder: String, schemas: List[orm.Schema], words: List[String]) Result[String, String], do: orm.generate(folder, Postgres, schemas, words)
+
+fn says(result: Result[String, String], text: String) do
+  why = match result do
+    Err(why) -> why
+    Ok(report) -> "Ok: " + report
+  end
+  if not strings.contains(why, text) do assert.equal(why, text) end
+end
+
+# What the files do to a database is what the structs want.
+fn leads_to(db: Address[Store], folder: String, count: Int, schemas: List[orm.Schema]) do
+  assert.equal(orm.migrate_folder(db, made(folder)), Ok(count))
+  assert.equal(orm.plan(db, schemas) |> results.unwrap |> orm.show, "")
+  assert.equal(write(folder, schemas, ["--check"]), Ok("nothing to do"))
+end
+
+test "migrations lead a database from one version to the next" do
+  db = empty()
+  to = folder()
+  first = [orm.schema(Club), orm.schema(Book1)]
+  assert.equal(write(to, first, []), Ok("+ clubs\n+ books\nwrote #{to}/0001_clubs_and_more.sql"))
+  leads_to(db, to, 1, first)
+  orm.insert(db, Club, Club(id: 7, name: "readers")) |> results.unwrap
+  orm.insert(db, Book1, Book1(id: 1, title: "Emma", isbn: "1")) |> results.unwrap
+
+  second = [orm.schema(Club), orm.schema(Book2)]
+  says(write(to, second, ["--check"]), "a migration is missing")
+  assert.equal(write(to, second, ["more_columns"]), Ok("+ books.stars\n+ books.club\n+ books.motto\nwrote #{to}/0002_more_columns.sql"))
+  leads_to(db, to, 1, second)
+  assert.equal(orm.find(db, Book2, 1), Ok(Some(Book2(id: 1, title: "Emma", isbn: "1", club: None))))
+
+  # A new name, an index that is gone, a new unique one, and a column that goes.
+  third = [orm.schema(Club), orm.schema(Book3)]
+  write(to, third, ["--rename", "books.title=name", "--drop", "books.motto"]) |> results.unwrap
+  leads_to(db, to, 1, third)
+  assert.equal(orm.find(db, Book3, 1), Ok(Some(Book3(id: 1, name: "Emma", isbn: "1", club: None, code: None))))
+
+  fourth = [orm.schema(Club), orm.schema(Novel)]
+  assert.equal(write(to, fourth, ["--rename", "books=novels"]), Ok("~ books -> novels\nwrote #{to}/0004_books_to_novels.sql"))
+  leads_to(db, to, 1, fourth)
+
+  # All of them at once, as on a new server.
+  db = empty()
+  leads_to(db, to, 4, fourth)
+  assert.equal(write(to, [orm.schema(Club)], ["--drop", "novels"]), Ok("- novels\nwrote #{to}/0005_drop_novels.sql"))
+  leads_to(db, to, 1, [orm.schema(Club)])
+end
+
+test "what is left stays, until somebody drops it" do
+  to = folder()
+  write(to, [orm.schema(Club), orm.schema(Book2)], []) |> results.unwrap
+  report = write(to, [orm.schema(Club), orm.schema(Book1)], []) |> results.unwrap
+  assert.is_true(strings.contains(report, "note: books.stars is in no field, and stays. It has to have a value") and strings.contains(report, "`--drop books.stars` drops it"))
+  report = write(to, [orm.schema(Book1)], []) |> results.unwrap
+  assert.is_true(strings.contains(report, "the table clubs has no struct in the list, and stays"))
+  # It was kept, so it is no candidate for a new name, and nobody asks.
+  write(to, [orm.schema(Book1), orm.schema(Paged)], []) |> says("two of the structs")
+  write(to, [orm.schema(Club), orm.schema(Book2)], []) |> results.unwrap
+  db = empty()
+  leads_to(db, to, lists.length(names(to)) - 1, [orm.schema(Club), orm.schema(Book2)])
+end
+
+test "nothing is written without a decision" do
+  to = folder()
+  write(to, [orm.schema(Book1)], []) |> results.unwrap
+  before = made(to)
+  write(to, [orm.schema(Paged)], []) |> says("books.pages is new, and the rows that are there need a value")
+  write(to, [orm.schema(Retyped)], []) |> says("books.title is text in the database")
+  write(to, [orm.schema(Book3)], []) |> says("`--rename books.title=name` means yes")
+  write(to, [orm.schema(Paged)], ["--by-hand", "--check"]) |> says("a migration is missing")
+  for words in [["--drop", "books.title"], ["--drop", "books"], ["--drop", "nope"]] do
+    write(to, [orm.schema(Book1)], words) |> says("that is no table or column that is left")
+  end
+  for name in ["books.title", "books.nope=title", "books.title=nope", "nope.a=b", "books=novels", "a=b=c", "=a"] do
+    write(to, [orm.schema(Book1)], ["--rename", name]) |> says("--rename #{name}: ")
+  end
+  write(to, [], []) |> says("the list of structs is empty")
+  orm.generate(to, SQLite, [orm.schema(Book1)], []) |> says("are for Postgres, and not for SQLite")
+  assert.equal(made(to), before)
+end
+
+test "SQL by hand has to be written before it runs" do
+  db = empty()
+  to = folder()
+  write(to, [orm.schema(Book1)], []) |> results.unwrap
+  orm.migrate_folder(db, made(to)) |> results.unwrap
+  write(to, [orm.schema(Paged)], ["--by-hand"]) |> results.unwrap
+  text = sql(to, "0002_books_pages.sql")
+  assert.equal(orm.migrate_folder(db, made(to)), Err("0002_books_pages.sql still has a line with TODO. Write the SQL there first"))
+  files.write(paths.join(to, "0002_books_pages.sql"), strings.replace(text, "TODO: write this step;", "alter table books add column pages integer not null default 1;")) |> results.unwrap
+  assert.equal(orm.migrate_folder(db, made(to)), Ok(1))
+  assert.equal(write(to, [orm.schema(Paged)], []), Ok("nothing to do"))
+end
+
+test "numbers go on, and names of files are in the errors" do
+  db = empty()
+  to = folder()
+  files.make_folder(to) |> results.unwrap
+  files.write(paths.join(to, "001_books.sql"), "create table books (id integer primary key, title text not null, isbn text not null unique);") |> results.unwrap
+  write(to, [orm.schema(Book1)], []) |> says("`--baseline` writes it")
+  assert.equal(write(to, [orm.schema(Book1)], ["--baseline"]), Ok("wrote #{to}/schema.json"))
+  write(to, [orm.schema(Book1)], ["--baseline"]) |> says("is there already")
+  assert.equal(write(to, [orm.schema(Book1), orm.schema(Club)], []), Ok("+ clubs\nwrote #{to}/002_clubs.sql"))
+  assert.equal(orm.migrate_folder(db, made(to)), Ok(2))
+  assert.equal(orm.migrate_folder(db, maps.put(made(to), "002_clubs.sql", b"select 1")), Err("002_clubs.sql is not the one that this database has seen. Add a new one at the end instead"))
+  why = orm.migrate_folder(db, maps.put(made(to), "003_wrong.sql", b"alter table nope add column x integer")) |> results.unwrap_err
+  assert.is_true(strings.starts_with(why, "003_wrong.sql: ") and strings.contains(why, "nope"))
+  # Two people made a migration at the same time.
+  files.write(paths.join(to, "002_other.sql"), "") |> results.unwrap
+  write(to, [orm.schema(Club)], ["--drop", "books"]) |> says("two migrations have the number 002")
+end
+
+test "a field that no longer is unique" do
+  db = empty()
+  to = folder()
+  write(to, [orm.schema(Book1)], []) |> results.unwrap
+  write(to, [orm.schema(Loose)], []) |> results.unwrap
+  leads_to(db, to, 2, [orm.schema(Loose)])
+end

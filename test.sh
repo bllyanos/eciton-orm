@@ -12,12 +12,31 @@ cd "$(dirname "$0")"
 image=${1:-postgres:17-alpine}
 terium=$(command -v "${TERIUM:-terium}")
 run="${CPUS:+nice -n 19 taskset -c $CPUS} $terium"
-$run test
+$run test </dev/null
 
 work=$(mktemp -d)
 name=orm-$$
 trap 'docker rm -f -v "$name" >/dev/null 2>&1; rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM
+
+# What `orm.init` writes compiles and works, and the first migration is applied once.
+new="$work/new"
+mkdir -p "$new/src"
+printf '[package]\nname = "new"\n\n[dependencies]\norm = { path = "%s" }\n' "$PWD" > "$new/terium.toml"
+printf 'pub struct Book do\n  id: Int\n  title: String\nend\n' > "$new/src/store.terium"
+printf 'fn main(), do: panic("not this one")\n' > "$new/src/main.terium"
+(
+  cd "$new"
+  $run do orm.init
+  $run format --check .
+  $run check
+  sed -i 's/^import orm/import new.store\nimport orm/; s/# orm.schema(users.User)/orm.schema(store.Book)/' scripts/generate.terium
+  $run do generate
+  $run do generate --check
+  [ "$($run do migrate)" = "applied 1" ]
+  [ "$($run do migrate)" = "nothing to do" ]
+  if $run do orm.init; then exit 1; fi
+)
 
 # A project that depends on both packages, as orm itself does not depend on tetramorium-pg.
 mkdir -p "$work/packages/orm"

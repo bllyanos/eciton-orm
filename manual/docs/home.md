@@ -105,8 +105,7 @@ db = pg.connect("postgres://app:secret@localhost/shop")?
 
 ## Schema changes are SQL that you can read
 
-`plan` compares the tables with your structs, and shows what is missing. It changes nothing. You review the SQL, and
-add it as the next step.
+Change a struct, and `terium do generate` writes the migration for it. You read the SQL, run it with `terium do migrate`, and commit it.
 
 ```sql
 alter table "users" add column "points" bigint not null default 7;

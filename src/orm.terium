@@ -1,6 +1,6 @@
 # An ORM for SQLite and PostgreSQL: structs are mapped to tables, and rows are decoded into structs.
 #
-# ```amerta
+# ```terium
 # #| import sqlite
 # #| import orm
 # #| struct User do
@@ -21,7 +21,7 @@
 # #| end
 # ```
 #
-# For PostgreSQL only the first line differs. It uses the package `amerta-pg`:
+# For PostgreSQL only the first line differs. It uses the package `tetramorium-pg`:
 # `db = pg.connect("postgres://app:secret@localhost/shop")?`.
 #
 # Conditions are built from fields, so a wrong name or a value of the wrong type is a compile error.
@@ -337,7 +337,7 @@ end
 ## Compares the tables of a database with structs, and returns the necessary changes. It is a dry run
 ## and changes nothing:
 ##
-## ```amerta
+## ```terium
 ## #| import orm
 ## #| struct User do
 ## #|   id: Int
@@ -878,7 +878,7 @@ pub fn skip[A](query: Select[A], count: Int) Select[A], do: query with (skipped:
 ## An inner join: returns each row together with every row of `other` that has the same value in the
 ## joined field. Rows without a match are omitted.
 ##
-## ```amerta
+## ```terium
 ## #| import orm
 ## #| struct User do
 ## #|   id: Int

@@ -5,13 +5,13 @@
 #   ./test.sh                 the default version
 #   ./test.sh postgres:18     another image
 #
-# Environment variables: AMERTA is the Amerta executable, CPUS the cores to use, like `11` or `0-3`, and
-# PG a folder with amerta-pg, to test against an unreleased version of it.
+# Environment variables: TERIUM is the Tetramorium executable, CPUS the cores to use, like `11` or `0-3`, and
+# PG a folder with tetramorium-pg, to test against an unreleased version of it.
 set -e
 cd "$(dirname "$0")"
 image=${1:-postgres:17-alpine}
-amerta=$(command -v "${AMERTA:-amerta}")
-run="${CPUS:+nice -n 19 taskset -c $CPUS} $amerta"
+terium=$(command -v "${TERIUM:-terium}")
+run="${CPUS:+nice -n 19 taskset -c $CPUS} $terium"
 $run test
 
 work=$(mktemp -d)
@@ -19,16 +19,16 @@ name=orm-$$
 trap 'docker rm -f -v "$name" >/dev/null 2>&1; rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM
 
-# A project that depends on both packages, as orm itself does not depend on amerta-pg.
+# A project that depends on both packages, as orm itself does not depend on tetramorium-pg.
 mkdir -p "$work/packages/orm"
-cp -r amerta.toml src "$work/packages/orm"
+cp -r terium.toml src "$work/packages/orm"
 cp -r postgres/tests "$work"
-printf '[package]\nname = "both"\n' > "$work/amerta.toml"
+printf '[package]\nname = "both"\n' > "$work/terium.toml"
 if [ -n "$PG" ]; then
   mkdir "$work/packages/pg"
-  cp -r "$PG/amerta.toml" "$PG/src" "$work/packages/pg"
+  cp -r "$PG/terium.toml" "$PG/src" "$work/packages/pg"
 else
-  (cd "$work" && $run add git@github.com:bllyanos/amerta-pg.git)
+  (cd "$work" && $run add git@github.com:bllyanos/tetramorium-pg.git)
 fi
 
 docker run -d --name "$name" ${CPUS:+--cpuset-cpus "$CPUS"} --memory 512m -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=secret \

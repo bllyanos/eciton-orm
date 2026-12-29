@@ -1,4 +1,4 @@
-# The tests of `tests/orm_test.amt` with PostgreSQL. They create and drop tables, so they need a
+# The tests of `tests/orm_test.terium` with PostgreSQL. They create and drop tables, so they need a
 # database of their own: `./test.sh` starts one.
 
 import assert

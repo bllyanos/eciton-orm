@@ -5,6 +5,8 @@ tables, queries are type-checked at compile time, and schema changes are generat
 
 **Status: experimental**, like Tetramorium itself. The API can change with every version. It needs Tetramorium 0.6.
 
+**[Documentation](https://terium.editiano.com/orm/)**: a guide, both databases, and the whole API
+
 ## Installation
 
 ```sh
@@ -193,6 +195,9 @@ Review the result, and add it as the next step of `migrate`. `changes.steps` con
 terium test       # with SQLite
 ./test.sh        # and with a PostgreSQL in Docker too
 ```
+
+`manual/make.sh` makes the [documentation](https://terium.editiano.com/orm/) out of `manual/docs`, and runs all code in it, with a PostgreSQL in Docker
+too. That needs a Tetramorium newer than 0.6.0.
 
 `./test.sh postgres:18` uses another PostgreSQL image. A release is a Git tag like `v0.7.0`, with the same version in
 `terium.toml`.

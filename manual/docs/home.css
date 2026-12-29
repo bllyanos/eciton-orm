@@ -1,0 +1,40 @@
+/* The page in front: ants on the ground, seen from above, and then one column to read. */
+.front .wide { max-width: 50rem; margin: 0 auto; padding: 0 1.5rem; }
+.front section { padding: 4.2rem 0 0; }
+.front section:last-of-type { padding-bottom: 5rem; }
+.front h1 { max-width: 13em; margin: 0 0 1.6rem; font-size: clamp(2.5rem, 6vw, 4.1rem); line-height: 1.02; letter-spacing: -.012em; text-wrap: balance; }
+.front h2 { margin: 0 0 1rem; font-size: clamp(1.75rem, 3.4vw, 2.5rem); line-height: 1.12; }
+.front .here { display: none; }
+
+.front .sky { position: relative; isolation: isolate; overflow: hidden; min-height: min(46rem, calc(100svh - var(--bar))); display: flex; align-items: center; padding: 5rem 0 6.5rem; background: linear-gradient(#fff, var(--ground)); --ground: #e6eaee; --ants: #0b0c0e; --said: #48525b; }
+:root.is-dark .front .sky { --ground: #2a3036; --ants: #dfe5ea; --said: #b9c3cc; background: linear-gradient(#191c1e, var(--ground)); }
+.front .sky a { color: var(--strong); }
+.sky .wide { width: 100%; }
+.sky .wide > p { max-width: 33rem; font-size: 1.2rem; line-height: 1.6; color: var(--said); }
+/* The outline is never drawn: it tells home.js the color of the studs. */
+#ants { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; color: var(--ants); outline-color: var(--ground); opacity: .16; }
+.front .next { display: flex; flex-wrap: wrap; gap: .5rem 1.8rem; margin: 2.2rem 0 0; font: 500 1.08rem/1.6 var(--plain); }
+.next a { text-decoration-thickness: 2px; text-underline-offset: .35em; transition: text-underline-offset .2s var(--ease); }
+.next a:hover { text-underline-offset: .2em; }
+.front .sky .count { position: absolute; left: max(1.5rem, calc(50% - 23.5rem)); bottom: 1.1rem; max-width: none; margin: 0; font: .9rem/1.5 var(--plain); color: var(--said); }
+
+.front .word { padding-top: 2.2rem; }
+.word p { margin: 0; padding-bottom: 2.2rem; border-bottom: 1px solid var(--line); color: var(--soft); }
+.word strong { color: var(--strong); }
+
+.front pre { font-size: .92rem; }
+.front table { display: table; width: 100%; }
+.front thead { display: none; }
+.front td { padding: .8rem 0; vertical-align: top; }
+.front td:first-child { width: 8.5rem; font: 500 1rem/1.7 var(--plain); color: var(--strong); }
+.front footer { padding: 1.5rem; text-align: center; }
+
+@media (max-width: 52rem) {
+  .front .wide { padding: 0 1.1rem; }
+  .front section { padding-top: 3rem; }
+  .front .sky { min-height: calc(100svh - 6rem); align-items: start; padding: 3rem 0 19rem; }
+  .sky .wide > p { font-size: 1.05rem; }
+  .front .sky .count { left: 1.1rem; right: 1.1rem; bottom: .7rem; font-size: .8rem; line-height: 1.35; }
+  .front pre { font-size: .78rem; }
+  .front td:first-child { width: 6.2rem; }
+}

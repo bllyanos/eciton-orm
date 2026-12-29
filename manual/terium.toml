@@ -1,0 +1,7 @@
+[package]
+name = "manual"
+terium = "0.6"
+
+[dependencies]
+orm = { path = ".." }
+pg = { git = "github.com/bllyanos/tetramorium-pg", version = "0.7.0" }

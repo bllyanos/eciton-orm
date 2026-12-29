@@ -1,0 +1,104 @@
+# Sets up migrations: scripts to generate and to apply them.
+
+import args
+import files
+import io
+import lists
+import results
+import strings
+import system
+
+## Writes `scripts/generate.terium`, `scripts/migrate.terium` and the folder `migrations`.
+struct Setup do
+  ## For PostgreSQL, with the package `pg`. Without it, the project uses SQLite if it does not depend on `pg`.
+  postgres: Bool
+end
+
+GENERATE = """
+  # Writes the next migration into `migrations/`, after a struct has changed.
+
+  import orm
+
+  # All structs that have a table. Those that others refer to come first.
+  TABLES: List[orm.Schema] = [
+    # orm.schema(users.User),
+  ]
+
+  fn main(), do: orm.generate("migrations", DIALECT, TABLES)
+  """
+
+MIGRATE = """
+  # Applies the migrations that this database has not seen yet.
+
+  import assets
+  import io
+  IMPORTS
+
+  MIGRATIONS = assets.folder("migrations")
+
+  fn work() Result[Int, String] do
+    db = CONNECT?
+    orm.migrate_folder(db, MIGRATIONS)
+  end
+
+  fn main() do
+    match work() do
+      Ok(0) -> io.print("nothing to do")
+      Ok(count) -> io.print("applied", count)
+      Err(why) -> do
+        io.print(why)
+        system.exit(1)
+      end
+    end
+  end
+  """
+
+fn main() do
+  setup = args.read(Setup) |> args.or_exit
+  match work(setup.postgres or has_pg()) do
+    Ok(lines) -> lists.for_each(lines, io.print)
+    Err(why) -> do
+      io.print(why)
+      system.exit(1)
+    end
+  end
+end
+
+fn has_pg() Bool do
+  files.lines("terium.toml") |> results.unwrap_or([]) |> lists.any(line -> strings.starts_with(line, "pg = ") or strings.starts_with(line, "pg="))
+end
+
+fn work(is_postgres: Bool) Result[List[String], String] do
+  dialect, imports, connect = if is_postgres do
+    ("Postgres", "import options\nimport orm\nimport pg\nimport system", "pg.connect(options.ok_or(system.env(\"DATABASE_URL\"), \"DATABASE_URL is not set\")?)")
+  else
+    ("SQLite", "import options\nimport orm\nimport sqlite\nimport system", "sqlite.open(options.unwrap_or(system.env(\"DATABASE\"), \"app.db\"))")
+  end
+  all = [
+    ("scripts/generate.terium", strings.replace(GENERATE, "DIALECT", dialect)),
+    ("scripts/migrate.terium", MIGRATE |> strings.replace("IMPORTS", imports) |> strings.replace("CONNECT", connect)),
+    ("migrations/schema.json", "{\n  \"dialect\": \"#{dialect}\",\n  \"tables\": []\n}\n"),
+  ]
+  # Nothing is written if one of them is there, and nothing is overwritten.
+  there = lists.filter(all, f -> files.exists(f[0])) |> lists.map(f -> f[0])
+  if not lists.is_empty(there) do
+    return Err("nothing was written, as #{lists.join(there, ", ")} exists already")
+  end
+  files.make_folder("scripts")?
+  files.make_folder("migrations")?
+  for file in all do
+    files.write(file[0], strings.trim(file[1]) + "\n")?
+  end
+  Ok(lists.map(all, f -> "wrote " + f[0]) + [
+    "",
+    "Next:",
+    "  1. Add your structs to TABLES in scripts/generate.terium",
+    "  2. terium do generate",
+    "  3. terium do migrate",
+    "",
+    "For the server, add this to terium.toml, and `terium build` includes the migrations:",
+    "",
+    "  [build]",
+    "  scripts = [\"migrate\"]",
+  ])
+end

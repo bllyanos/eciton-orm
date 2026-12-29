@@ -28,17 +28,22 @@
 # `where_sql` takes raw SQL instead. Values are always bound to placeholders, which prevents SQL
 # injection. Every function takes the address of a database or of a transaction.
 
+import args
 import bytes
+import files
+import io
 import json
 import lists
 import maps
 import math
 import options
+import paths
 import reflection
 import regex
 import results
 import sqlite
 import strings
+import system
 import time
 
 ## Executes statements: a database of `sqlite`, a pool of `pg`, and the transactions of both.
@@ -132,8 +137,9 @@ pub fn table[A](of: Type[A]) String do
 end
 
 fn snake(name: String) String do
-  # The type arguments of a generic type like `Page[User]` are not part of the name.
-  start = options.unwrap_or(lists.first(strings.split(name, "[")), name)
+  # The type arguments of a generic type like `Page[User]` are not part of the name, and neither is the
+  # module, which Tetramorium 0.6 adds if two of them have a type with this name.
+  start = regex.replace(name, r"^([a-z0-9_]+\.)*([^\[]*).*$", "$2")
   small = lists.map(strings.chars(start), c -> if strings.lower(c) == c do c else "_" + strings.lower(c) end) |> lists.join("")
   if strings.starts_with(small, "_") do lists.join(lists.drop(strings.chars(small), 1), "") else small end
 end
@@ -196,9 +202,10 @@ fn table_text(wanted: Schema, dialect: Dialect, unless: String) Result[String, S
 end
 
 fn index_text(table: String, column: String, kind: String, unless: String) String do
-  name = "#{table}_#{column}_#{if kind == "" do "index" else "key" end}"
-  "create #{kind}index #{unless}#{quoted(name)} on #{quoted(table)} (#{quoted(column)})"
+  "create #{kind}index #{unless}#{quoted(index_name(table, column, kind != ""))} on #{quoted(table)} (#{quoted(column)})"
 end
+
+fn index_name(table: String, column: String, is_unique: Bool) String, do: "#{table}_#{column}_#{if is_unique do "key" else "index" end}"
 
 # Whether the field has `Index`, and no unique constraint or primary key that already creates one.
 fn is_marked(column: Column, wanted: Schema) Bool do
@@ -212,7 +219,8 @@ fn key_of[A](of: Type[A]) Option[String] do
   end
 end
 
-type Dialect = SQLite | Postgres
+## A kind of database, for `generate`.
+pub type Dialect = SQLite | Postgres
 
 # Only PostgreSQL has this function. SQLite returns an error without side effects.
 fn dialect_of(db: Address[Store]) Result[Dialect, String] do
@@ -293,13 +301,44 @@ fn quoted(name: String) String, do: "\"" + strings.replace(name, "\"", "\"\"") +
 ## were applied. A step is SQL, and is atomic. If one fails, the previous ones stay applied, and the
 ## next call continues from there. Inside a transaction, all steps are atomic together. Only append to
 ## `steps`, as the database records which ones it has executed.
-pub fn migrate(db: Address[Store], steps: List[String]) Result[Int, String] do
+pub fn migrate(db: Address[Store], steps: List[String]) Result[Int, String], do: apply(db, steps, [])
+
+## Applies the files of a folder that end in `.sql`, in the order of their names. Other files do not count,
+## so this takes what `generate` writes:
+##
+## ```terium migrations/0001_users.sql "create table users (id integer primary key);"
+## ```
+##
+## ```terium
+## #| import assets
+## #| import orm
+## MIGRATIONS = assets.folder("migrations")
+##
+## #| fn work(db: Address[Database]) Result[Void, String] do
+## orm.migrate_folder(db, MIGRATIONS)?
+## #|   Ok()
+## #| end
+## ```
+pub fn migrate_folder(db: Address[Store], folder: Map[String, Bytes]) Result[Int, String] do
+  names = maps.keys(folder) |> lists.filter(is_step) |> lists.sort
+  steps = lists.map(names, name -> strings.from_bytes(options.unwrap_or(maps.get(folder, name), b"")) |> results.map_err(why -> "#{name}: #{why}")) |> results.all?
+  for i, sql in steps do
+    if strings.contains("\n" + sql, "\n" + TODO) do
+      return Err("#{options.unwrap_or(lists.get(names, i), "")} still has a line with TODO. Write the SQL there first")
+    end
+  end
+  apply(db, steps, names)
+end
+
+# Files have names, by which people know them better than by their number.
+fn apply(db: Address[Store], steps: List[String], names: List[String]) Result[Int, String] do
+  name_of = i -> options.unwrap_or(lists.get(names, i), "step " + strings.from(i + 1))
   dialect = dialect_of(db)?
   call Run("create table if not exists orm_steps (number integer primary key, sql text not null)") on db?
   known: List[String] = call Query("select sql from orm_steps order by number") on db?
   for i, sql in known do
     if lists.get(steps, i) != Some(sql) do
-      return Err("step #{i + 1} is not the one that this database has seen. Add a new one at the end instead")
+      return Err("#{name_of(i)} is not the one that this database has seen. Add a new one at the end instead")
     end
   end
   new = lists.drop(steps, lists.length(known))
@@ -310,7 +349,7 @@ pub fn migrate(db: Address[Store], steps: List[String]) Result[Int, String] do
     # PostgreSQL executes several statements in an implicit transaction. SQLite needs a savepoint for
     # that.
     whole = if dialect == SQLite do "savepoint orm_step;\n#{both}\n;release orm_step" else both end
-    (call Run(whole) on db within time.infinity) |> results.map_err(why -> "step #{number}: #{why}")?
+    (call Run(whole) on db within time.infinity) |> results.map_err(why -> "#{name_of(number - 1)}: #{why}")?
   end
   Ok(lists.length(new))
 end
@@ -371,14 +410,19 @@ pub fn plan_with_drops(db: Address[Store], schemas: List[Schema]) Result[Plan, S
 
 fn plan(db: Address[Store], schemas: List[Schema], drops: Bool) Result[Plan, String] do
   dialect = dialect_of(db)?
+  all_different(schemas)?
+  parts = lists.map(schemas, wanted -> plan_one(db, wanted, dialect, drops)) |> results.all?
+  Ok(merged(parts))
+end
+
+fn all_different(schemas: List[Schema]) Result[Void, String] do
   names = lists.map(schemas, s -> s.table)
   for i, name in names do
     if lists.contains(lists.take(names, i), name) do
       return Err("two of the structs are for the table #{name}")
     end
   end
-  parts = lists.map(schemas, wanted -> plan_one(db, wanted, dialect, drops)) |> results.all?
-  Ok(merged(parts))
+  Ok()
 end
 
 ## Returns a plan as SQL: its hints as comments, followed by its steps. It can be used as a step of
@@ -443,11 +487,15 @@ fn indexes_there(db: Address[Store], table: String, dialect: Dialect) Result[Lis
   end
 end
 
+fn new_table(wanted: Schema, dialect: Dialect) Result[Plan, String] do
+  indexes = lists.filter(wanted.columns, c -> is_marked(c, wanted)) |> lists.map(c -> step(index_text(wanted.table, c.name, "", "")))
+  Ok(merged([step(table_text(wanted, dialect, "")?) | indexes]))
+end
+
 fn plan_one(db: Address[Store], wanted: Schema, dialect: Dialect, drops: Bool) Result[Plan, String] do
   there = columns_there(db, wanted.table, dialect)?
   if lists.is_empty(there) do
-    indexes = lists.filter(wanted.columns, c -> is_marked(c, wanted)) |> lists.map(c -> step(index_text(wanted.table, c.name, "", "")))
-    return Ok(merged([step(table_text(wanted, dialect, "")?) | indexes]))
+    return new_table(wanted, dialect)
   end
   indexes = indexes_there(db, wanted.table, dialect)?
   found: Option[Int] = call First("select 1 from #{quoted(wanted.table)} limit 1") on db?
@@ -457,7 +505,7 @@ fn plan_one(db: Address[Store], wanted: Schema, dialect: Dialect, drops: Bool) R
   Ok(merged(
     [key_plan(wanted, there, dialect)]
       + lists.map(new, c -> new_plan(c, look))
-      + lists.map(wanted.columns, c -> change_plan(c, column_there(there, c.name, dialect), Some(c.name) == wanted.key, look))
+      + lists.flat_map(wanted.columns, c -> change_plans(c, column_there(there, c.name, dialect), Some(c.name) == wanted.key, look))
       + lists.map(wanted.columns, c -> index_plan(c, wanted, look))
       + lists.map(left, t -> left_plan(t, new, look, drops)),
   ))
@@ -530,9 +578,9 @@ end
 
 fn literal(text: String) String, do: "'" + strings.replace(text, "'", "''") + "'"
 
-fn change_plan(column: Column, there: Option[There], is_key: Bool, look: Look) Plan
-fn change_plan(_, None, _, _), do: NOTHING
-fn change_plan(column, Some(there), is_key, look) do
+fn change_plans(column: Column, there: Option[There], is_key: Bool, look: Look) List[Plan]
+fn change_plans(_, None, _, _), do: []
+fn change_plans(column, Some(there), is_key, look) do
   name = "#{look.table}.#{column.name}"
   at = "alter table #{quoted(look.table)} alter column #{quoted(there.name)}"
   type_there = kind_of(bare_kind(column.field.kind), look.dialect)
@@ -551,7 +599,7 @@ fn change_plan(column, Some(there), is_key, look) do
     (false, false, false, SQLite) -> hint("#{name} can be NULL in the database, and the field always has a value. SQLite cannot change that. It needs a new table, with the rows copied over")
     _ -> NOTHING
   end
-  merged([kind, null])
+  [kind, null]
 end
 
 # Whether the field can be stored in a column of this type, even if `create` would choose another one.
@@ -630,6 +678,386 @@ fn left_plan(there: There, new: List[Column], look: Look, drops: Bool) Plan do
     hint("#{name} is in no field#{needs}. `plan_with_drops` drops it, with all that is in it")
   end
   merged(renames + [change])
+end
+
+# ---- migration files
+
+# The tables as they are after all migrations: `schema.json`.
+struct Snapshot do
+  dialect: Dialect
+  tables: List[Known]
+end
+
+struct Known do
+  table: String
+  columns: List[There]
+  indexes: List[Indexed]
+  # Columns without a field that were kept. They are no candidates for a new name.
+  kept: List[String]
+  # The struct is gone, and the table was kept.
+  is_kept: Bool = false
+end
+
+## Writes the next migration.
+struct Changes do
+  ## What the file is called. Without it, the name comes from the change.
+  @args.Positional
+  name: Option[String]
+  ## A new name, like `books.title=name`, or `books=novels` for a table.
+  rename: List[String]
+  ## Drops a column like `books.shelf`, or a table, with all that is in it.
+  drop: List[String]
+  ## Also writes a file if something needs SQL that you have to write.
+  by_hand: Bool
+  ## Only remembers the structs, for a folder whose migrations already lead to them.
+  baseline: Bool
+  ## Writes nothing, and fails if a migration is missing.
+  check: Bool
+end
+
+## Writes the next migration into a folder: the SQL that leads from the structs of the last time to those
+## of now. It is meant for a script like `scripts/generate.terium`, takes its options from the command
+## line, and exits with code 1 after a mistake:
+##
+## ```terium
+## #| import orm
+## #| struct User do
+## #|   id: Int
+## #|   name: String
+## #| end
+## fn main(), do: orm.generate("migrations", SQLite, [orm.schema(User)])
+## ```
+##
+## It needs no database. `schema.json` in the same folder describes the tables after the last migration,
+## and belongs into version control like the SQL. Rows may exist in every table, so a new column needs
+## a default or has to be an Option. If a field may only have a new name, it asks.
+##
+## | Option | |
+## | --- | --- |
+## | `add_stars` | the name of the file |
+## | `--rename books.title=name` | the column has a new name. `books=novels` is for a table |
+## | `--drop books.shelf` | drops a column or a table, **including its data** |
+## | `--by-hand` | also writes a file if a part of the SQL has to be written by hand |
+## | `--baseline` | only writes `schema.json`, for existing migrations that already lead to the structs |
+## | `--check` | writes nothing, and fails if a migration is missing |
+pub fn generate(folder: String, dialect: Dialect, schemas: List[Schema]) do
+  asked = args.read(Changes) |> args.or_exit
+  match write_next(folder, dialect, schemas, asked) do
+    Ok(report) -> io.print(report)
+    Err(why) -> do
+      io.print(why)
+      system.exit(1)
+    end
+  end
+end
+
+## Like `generate`, with a list of command-line options, and returns what it would print. This is for tests
+## and own tools.
+pub fn generate(folder: String, dialect: Dialect, schemas: List[Schema], words: List[String]) Result[String, String] do
+  match args.parse(Changes, words) do
+    Ok(asked) -> write_next(folder, dialect, schemas, asked)
+    Err(Help(text)) -> Ok(text)
+    Err(Wrong(problem)) -> Err(problem)
+  end
+end
+
+fn write_next(folder: String, dialect: Dialect, schemas: List[Schema], asked: Changes) Result[String, String] do
+  all_different(schemas)?
+  if lists.is_empty(schemas) do
+    return Err("the list of structs is empty. Add one like orm.schema(User)")
+  end
+  file = paths.join(folder, "schema.json")
+  names = if files.exists(folder) do files.list(folder)? |> lists.filter(is_step) |> lists.sort else [] end
+  before = if files.exists(file) do
+    json.read(files.read(file)?) |> results.map_err(why -> "#{file}: #{why}")?
+  elsif lists.is_empty(names) or asked.baseline do
+    Snapshot(dialect:, tables: [])
+  else
+    return Err("#{folder} has migrations and no schema.json. If they already lead to the structs, `--baseline` writes it")
+  end
+  if before.dialect != dialect do
+    return Err("the migrations in #{folder} are for #{before.dialect}, and not for #{dialect}")
+  end
+  if asked.baseline do
+    if not lists.is_empty(before.tables) do return Err("#{file} is there already") end
+    keep(folder, file, Snapshot(dialect:, tables: lists.map(schemas, s -> known_of(s, dialect))))?
+    return Ok("wrote #{file}")
+  end
+
+  renamed, renames = rename(before, schemas, asked)?
+  parts = lists.map(schemas, s -> next_of(s, lists.find(renamed.tables, k -> k.table == s.table), asked.drop, dialect)) |> results.all?
+  rest = lists.filter(renamed.tables, k -> not lists.any(schemas, s -> s.table == k.table)) |> lists.map(k -> left_table(k, asked.drop))
+  for name in asked.drop do
+    if not lists.any(renames + parts + rest, p -> lists.contains(p.dropped, name)) do
+      return Err("--drop #{name}: that is no table or column that is left without a struct or a field")
+    end
+  end
+  parts = renames + parts + rest
+  after = Snapshot(dialect:, tables: lists.flat_map(parts, p -> p.after))
+  steps = lists.flat_map(parts, p -> p.steps)
+  manual = lists.flat_map(parts, p -> p.manual)
+  notes = lists.flat_map(parts, p -> p.notes) |> lists.map(n -> "note: " + n)
+  changes = lists.flat_map(parts, p -> p.changes)
+  # `after` has nothing else than `before` if nobody changed a struct.
+  if asked.check do
+    return if steps == [] and manual == [] and after == before do Ok("nothing to do") else Err("a migration is missing: the structs are not those of #{file}") end
+  end
+  if not lists.is_empty(manual) and not asked.by_hand do
+    return Err("nothing was written, as this needs a decision:\n" + lists.join(lists.map(manual, m -> "- #{m}\n"), "") + "Change the struct, or use `--by-hand` for a file in which you write the SQL for it.")
+  end
+  if steps == [] and manual == [] do
+    if after != before do keep(folder, file, after)? end
+    return Ok(lists.join(notes + ["nothing to do"], "\n"))
+  end
+
+  to = paths.join(folder, file_name(names, options.unwrap_or(asked.name, name_for(changes)))?)
+  # A line that is no SQL: until somebody replaces it, `migrate` fails instead of skipping it.
+  todo = lists.map(manual, m -> "-- #{strings.replace(m, "\n", "\n-- ")}\n#{TODO}\n")
+  files.make_folder(folder)?
+  files.write_atomic(to, lists.join(lists.map(steps, s -> s + ";\n") + todo, ""))?
+  keep(folder, file, after)?
+  open = if manual == [] do [] else ["#{to} has a line with TODO for each step that you have to write"] end
+  Ok(lists.join(lists.map(changes, c -> c.text) + notes + ["wrote " + to] + open, "\n"))
+end
+
+TODO = "TODO: write this step;"
+
+fn keep(folder: String, file: String, snapshot: Snapshot) Result[Void, String] do
+  files.make_folder(folder)?
+  files.write_atomic(file, json.pretty(snapshot) + "\n")
+end
+
+fn is_step(name: String) Bool, do: strings.ends_with(name, ".sql")
+
+struct Change do
+  text: String
+  name: String
+end
+
+# What happens to one table.
+struct Part do
+  steps: List[String] = []
+  manual: List[String] = []
+  notes: List[String] = []
+  changes: List[Change] = []
+  dropped: List[String] = []
+  after: List[Known] = []
+end
+
+fn number_of(name: String) String, do: regex.replace(name, r"^([0-9]*).*$", "$1")
+
+# The next number, with as many digits as the others have.
+fn file_name(names: List[String], name: String) Result[String, String] do
+  numbers = lists.map(names, number_of) |> lists.filter(n -> n != "")
+  for i, number in numbers do
+    if lists.contains(lists.take(numbers, i), number) do
+      return Err("two migrations have the number #{number}. Delete the one that no other database has seen, take the schema.json that belongs to the other one, and generate it again")
+    end
+  end
+  last = lists.map(numbers, n -> options.unwrap_or(strings.parse_int(n), 0)) |> lists.reduce(0, (most, n) -> if n > most do n else most end)
+  width = lists.map(numbers, strings.length) |> lists.reduce(0, (most, n) -> if n > most do n else most end)
+  number = strings.pad_start(strings.from(last + 1), if width == 0 do 4 else width end, "0")
+  file = "#{number}_#{regex.replace(strings.lower(name), "[^a-z0-9]+", "_")}.sql"
+  match lists.last(names) do
+    Some(before) when before >= file -> Err("#{file} would come before #{before}, as they are executed in the order of their names")
+    _ -> Ok(file)
+  end
+end
+
+fn name_for(changes: List[Change]) String
+fn name_for([]), do: "by_hand"
+fn name_for([one]), do: one.name
+fn name_for([first | _]), do: first.name + "_and_more"
+
+fn known_of(wanted: Schema, dialect: Dialect) Known do
+  columns = lists.map(wanted.columns, c -> There(name: c.name, kind: kind_of(bare_kind(c.field.kind), dialect), is_required: Some(c.name) == wanted.key or not is_open(c), is_key: Some(c.name) == wanted.key))
+  # `create table` has the unique constraints, and other indexes are on their own.
+  indexes = lists.filter(wanted.columns, c -> Some(c.name) != wanted.key) |> lists.flat_map(c -> do
+    if is_unique(c) do
+      [index(wanted.table, c.name, true, false)]
+    elsif is_marked(c, wanted) do
+      [index(wanted.table, c.name, false, true)]
+    else
+      []
+    end
+  end)
+  Known(table: wanted.table, columns:, indexes:, kept: [])
+end
+
+fn is_unique(column: Column) Bool, do: options.is_some(reflection.note(column.field, Unique))
+
+fn index(table: String, column: String, is_unique: Bool, is_alone: Bool) Indexed do
+  Indexed(name: index_name(table, column, is_unique), column: Some(column), place: 0, count: 1, is_unique:, is_partial: false, is_alone:)
+end
+
+fn next_of(wanted: Schema, known: Option[Known], drops: List[String], dialect: Dialect) Result[Part, String]
+fn next_of(wanted, None, _, dialect) do
+  Ok(Part(steps: new_table(wanted, dialect)?.steps, changes: [Change(text: "+ #{wanted.table}", name: wanted.table)], after: [known_of(wanted, dialect)]))
+end
+
+fn next_of(wanted, Some(known), drops, dialect) do
+  table = wanted.table
+  target = known_of(wanted, dialect)
+  # An index whose annotation is gone, or is another one now.
+  stale, indexes = lists.partition(known.indexes, i -> lists.any(target.columns, c -> Some(c.name) == i.column) and not lists.any(target.indexes, t -> t.column == i.column and t.is_unique == i.is_unique))
+  # SQLite cannot drop the constraint of a table.
+  stuck, stale = lists.partition(stale, i -> dialect == SQLite and not i.is_alone)
+  # Nobody knows whether the tables have rows, so it has to work with some.
+  look = Look(table:, dialect:, has_rows: true, indexes:)
+  new = lists.filter(wanted.columns, c -> options.is_none(column_there(known.columns, c.name, dialect)))
+  left = lists.filter(known.columns, t -> not lists.any(wanted.columns, c -> is_same(c.name, t.name, dialect)))
+  gone, kept = lists.partition(left, t -> lists.contains(drops, "#{table}.#{t.name}"))
+  dropping = lists.map(gone, t -> left_plan(t, [], look, true))
+  unindexed = lists.map(stale, i -> step(if i.is_alone do "drop index #{quoted(i.name)}" else "alter table #{quoted(table)} drop constraint #{quoted(i.name)}" end))
+  plans = [key_plan(wanted, known.columns, dialect)] +
+    lists.map(new, c -> new_plan(c, look)) +
+    lists.flat_map(wanted.columns, c -> change_plans(c, column_there(known.columns, c.name, dialect), Some(c.name) == wanted.key, look)) +
+    lists.map(stuck, i -> hint("#{table}.#{options.unwrap_or(i.column, "")} is unique in the table, and the field is not. SQLite cannot change that. It needs a new table, with the rows copied over"))
+  indexing = lists.map(wanted.columns, c -> index_plan(c, wanted, look))
+  # Only a new unique index has both: a step, and a warning.
+  steps = merged(plans + unindexed + indexing + dropping)
+  others = plans + dropping
+  manual = lists.flat_map(others, p -> if p.steps == [] do p.hints else [] end)
+  has_new = indexes_after(target, indexes, look)
+  staying = lists.filter(indexes + stuck, i -> not lists.any(gone, t -> Some(t.name) == i.column))
+  added = lists.map(new, c -> Change(text: "+ #{table}.#{c.name}", name: "#{table}_#{c.name}"))
+  removed = lists.map(gone, t -> Change(text: "- #{table}.#{t.name}", name: "#{table}_drop_#{t.name}"))
+  touched = lists.filter(wanted.columns, c -> not lists.any(new, n -> n.name == c.name) and (lists.any(has_new + stale, i -> i.column == Some(c.name)) or changed(c, wanted, known, dialect)))
+    |> lists.map(c -> Change(text: "~ #{table}.#{c.name}", name: "#{table}_#{c.name}"))
+  Ok(Part(
+    steps: steps.steps,
+    manual:,
+    notes: lists.flat_map(indexing, p -> if p.steps == [] do [] else p.hints end) + lists.map(kept, t -> left_note(table, t)),
+    changes: added + touched + removed,
+    dropped: lists.map(gone, t -> "#{table}.#{t.name}"),
+    after: [Known(table:, columns: target.columns + kept, indexes: staying + has_new, kept: lists.map(kept, t -> t.name))],
+  ))
+end
+
+fn changed(column: Column, wanted: Schema, known: Known, dialect: Dialect) Bool do
+  look = Look(table: wanted.table, dialect:, has_rows: true, indexes: [])
+  lists.any(change_plans(column, column_there(known.columns, column.name, dialect), Some(column.name) == wanted.key, look), p -> p != NOTHING)
+end
+
+# Those that the steps add.
+fn indexes_after(target: Known, indexes: List[Indexed], look: Look) List[Indexed] do
+  lists.filter(target.indexes, t -> not lists.any(indexes, i -> i.column == t.column)) |> lists.map(t -> t with (is_alone: true, name: index_name(look.table, options.unwrap_or(t.column, ""), t.is_unique)))
+end
+
+fn left_note(table: String, there: There) String do
+  needs = if there.is_required do " It has to have a value, so new rows fail without one." else "" end
+  "#{table}.#{there.name} is in no field, and stays.#{needs} `--drop #{table}.#{there.name}` drops it, with all that is in it"
+end
+
+fn left_table(known: Known, drops: List[String]) Part do
+  if lists.contains(drops, known.table) do
+    return Part(steps: ["drop table #{quoted(known.table)}"], changes: [Change(text: "- #{known.table}", name: "drop_" + known.table)], dropped: [known.table])
+  end
+  Part(notes: ["the table #{known.table} has no struct in the list, and stays. `--drop #{known.table}` drops it, with all that is in it"], after: [known with (is_kept: true)])
+end
+
+# Applies the new names first, so everything after it only sees those.
+fn rename(before: Snapshot, schemas: List[Schema], asked: Changes) Result[(Snapshot, List[Part]), String] do
+  start: Result[(Snapshot, List[Part]), String] = Ok((before, []))
+  found = lists.reduce(asked.rename, start, (found, words) -> rename_asked(found?, schemas, words, before.dialect))
+  lists.reduce(schemas, found, (found, wanted) -> rename_columns(rename_table(found?, schemas, wanted, asked)?, wanted, asked))
+end
+
+fn rename_asked(found: (Snapshot, List[Part]), schemas: List[Schema], words: String, dialect: Dialect) Result[(Snapshot, List[Part]), String] do
+  now, parts = found
+  wrong = Err("--rename #{words}: expected something like books.title=name, or books=novels for a table")
+  match strings.split(words, "=") do
+    [old, new] when old != "" and new != "" -> match strings.split(old, ".") do
+      [table] -> do
+        if not lists.any(now.tables, k -> k.table == table) or lists.any(schemas, s -> s.table == table) do return Err("--rename #{words}: there is no table #{table} that is left without a struct") end
+        if lists.any(now.tables, k -> k.table == new) or not lists.any(schemas, s -> s.table == new) do return Err("--rename #{words}: #{new} is not the table of a new struct") end
+        Ok(with_table(now, parts, table, new))
+      end
+      [table, column] -> do
+        known = lists.find(now.tables, k -> k.table == table) |> options.ok_or("--rename #{words}: there is no table #{table}")?
+        wanted = lists.find(schemas, s -> s.table == table) |> options.ok_or("--rename #{words}: no struct is for the table #{table}")?
+        if not lists.any(left_of(known, wanted, dialect), t -> t.name == column) do return Err("--rename #{words}: there is no column #{column} that is left without a field") end
+        if not lists.any(new_of(known, wanted, dialect), c -> c.name == new) do return Err("--rename #{words}: #{new} is not a new field") end
+        Ok(with_column(now, parts, table, column, new))
+      end
+      _ -> wrong
+    end
+    _ -> wrong
+  end
+end
+
+fn left_of(known: Known, wanted: Schema, dialect: Dialect) List[There], do: lists.filter(known.columns, t -> not lists.any(wanted.columns, c -> is_same(c.name, t.name, dialect)))
+fn new_of(known: Known, wanted: Schema, dialect: Dialect) List[Column], do: lists.filter(wanted.columns, c -> options.is_none(column_there(known.columns, c.name, dialect)))
+
+# A new table that has at least half of the columns of one without a struct is probably the same.
+fn rename_table(found: (Snapshot, List[Part]), schemas: List[Schema], wanted: Schema, asked: Changes) Result[(Snapshot, List[Part]), String] do
+  now, parts = found
+  if lists.any(now.tables, k -> k.table == wanted.table) do return Ok(found) end
+  for known in now.tables do
+    is_left = not known.is_kept and not lists.any(schemas, s -> s.table == known.table) and not lists.contains(asked.drop, known.table)
+    left = lists.length(left_of(known, wanted, now.dialect))
+    if is_left and left * 2 <= lists.length(known.columns) and yes("Is `#{wanted.table}` a new name for the table `#{known.table}`?", "#{known.table}=#{wanted.table}", asked)? do
+      return Ok(with_table(now, parts, known.table, wanted.table))
+    end
+  end
+  Ok(found)
+end
+
+fn rename_columns(found: (Snapshot, List[Part]), wanted: Schema, asked: Changes) Result[(Snapshot, List[Part]), String] do
+  match lists.find(found[0].tables, k -> k.table == wanted.table) do
+    None -> Ok(found)
+    Some(known) -> do
+      left = lists.filter(left_of(known, wanted, found[0].dialect), t -> not lists.contains(known.kept, t.name) and not lists.contains(asked.drop, "#{known.table}.#{t.name}"))
+      start: Result[(Snapshot, List[Part]), String] = Ok(found)
+      lists.reduce(left, start, (found, there) -> rename_column(found?, wanted, there, asked))
+    end
+  end
+end
+
+fn rename_column(found: (Snapshot, List[Part]), wanted: Schema, there: There, asked: Changes) Result[(Snapshot, List[Part]), String] do
+  now, parts = found
+  table = wanted.table
+  # Without the columns that already are a new name for another one.
+  new = match lists.find(now.tables, k -> k.table == table) do
+    Some(known) -> new_of(known, wanted, now.dialect)
+    None -> []
+  end
+  for column in new do
+    if fits(kind_of(bare_kind(column.field.kind), now.dialect), there.kind, now.dialect) do
+      if yes("Is `#{column.name}` a new name for `#{table}.#{there.name}`?", "#{table}.#{there.name}=#{column.name}", asked)? do
+        return Ok(with_column(now, parts, table, there.name, column.name))
+      end
+    end
+  end
+  Ok(found)
+end
+
+fn yes(question: String, flag: String, asked: Changes) Result[Bool, String] do
+  # Somebody has to answer, and `--check` may run where nobody is.
+  if asked.check do return Ok(false) end
+  io.write(question + " [y/n] ")
+  match io.read_line() |> options.map(line -> strings.lower(strings.trim(line))) do
+    Some(line) when lists.contains(["y", "yes"], line) -> Ok(true)
+    Some(line) when lists.contains(["n", "no"], line) -> Ok(false)
+    Some(_) -> yes(question, flag, asked)
+    None -> Err("\nnobody answered. `--rename #{flag}` means yes")
+  end
+end
+
+fn with_table(now: Snapshot, parts: List[Part], old: String, new: String) (Snapshot, List[Part]) do
+  part = Part(steps: ["alter table #{quoted(old)} rename to #{quoted(new)}"], changes: [Change(text: "~ #{old} -> #{new}", name: "#{old}_to_#{new}")])
+  (now with (tables: lists.map(now.tables, k -> if k.table == old do k with (table: new) else k end)), parts + [part])
+end
+
+fn with_column(now: Snapshot, parts: List[Part], table: String, old: String, new: String) (Snapshot, List[Part]) do
+  part = Part(steps: ["alter table #{quoted(table)} rename column #{quoted(old)} to #{quoted(new)}"], changes: [Change(text: "~ #{table}.#{old} -> #{new}", name: "#{table}_#{old}_to_#{new}")])
+  # The indexes of the column follow it, and keep their names.
+  tables = lists.map(now.tables, k -> if k.table != table do
+    k
+  else
+    k with (columns: lists.map(k.columns, c -> if c.name == old do c with (name: new) else c end), indexes: lists.map(k.indexes, i -> if i.column == Some(old) do i with (column: Some(new)) else i end))
+  end)
+  (now with (tables:), parts + [part])
 end
 
 # ---- single rows

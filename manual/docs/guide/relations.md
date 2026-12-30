@@ -7,7 +7,7 @@ relations that load themselves. You say when to load what, in one of two ways: a
 
 `join` puts the rows of two queries next to each other, where two fields are equal. A row is then a tuple:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -66,7 +66,7 @@ Ursula K. Le Guin: The Dispossessed
 Homer is in the table of authors too, but has no books in this shop, so `join` leaves him out. `left_join` keeps every row of the first
 query, and the second part becomes an `Option`:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -131,7 +131,7 @@ Homer has no books here
 The third table is joined to the first one with `join_first`, or to the second one with `join_second`. Both have a variant
 with `left_` in front:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -200,7 +200,7 @@ After a `left_join`, only `join_first` is possible, as the second row may not be
 A page with twenty authors and their books is tempting to write as a loop: one query for the authors, and then one for the books of
 each. That is 21 queries, and it gets worse with every author. `grouped` takes all keys at once:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -262,7 +262,7 @@ document has it: an author with forty books is then sent once, and not forty tim
 
 A book can have several tags, and a tag many books. That needs a table in between, which is a struct like any other:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String

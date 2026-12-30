@@ -13,7 +13,7 @@ A file on the disk of one machine is a fine database for a real service, if you 
 **Do not copy the file** while the program runs: the newest changes are in the `-wal` file, and the copy can be damaged. Let SQLite write a
 copy, which works at any time:
 
-```terium
+```eciton
 fn backup(db: Address[Database], file: String) Result[Int, String] do
   call Run("vacuum into ?", file) on db within 600_000
 end
@@ -21,7 +21,7 @@ end
 ```
 
 The new file must not exist yet, so put the time into its name. It is complete once this returned an `Ok`. Then copy it to another machine, and try
-from time to time whether you can restore it. [Backups](https://terium.editiano.com/guide/trouble.html#backups) in the book of Tetramorium says
+from time to time whether you can restore it. [Backups](https://terium.editiano.com/guide/trouble.html#backups) in the book of Eciton says
 how, step by step.
 
 ## Making it fast
@@ -29,7 +29,7 @@ how, step by step.
 - **An index for every condition that is used often.** `@orm.Index` before the field makes one. To see whether a query uses it, ask with
   `explain query plan`:
 
-```terium
+```eciton
 #| fn work() Result[Void, String] do
 #| db = sqlite.open(":memory:")?
 #| call Run("create table books (id integer primary key, title text not null, year integer)") on db?

@@ -2,11 +2,11 @@
 
 # Your structs are the tables
 
-An ORM for [Tetramorium](https://terium.editiano.com), with SQLite and PostgreSQL. The compiler checks your queries, and SQL is never far away.
+An ORM for [Eciton](https://terium.editiano.com), with SQLite and PostgreSQL. The compiler checks your queries, and SQL is never far away.
 
-<p class="next"><a href="guide/start.html">Get started</a> <a href="guide/index.html">Read the guide</a> <a href="https://github.com/bllyanos/tm-orm">GitHub</a></p>
+<p class="next"><a href="guide/start.html">Get started</a> <a href="guide/index.html">Read the guide</a> <a href="https://github.com/bllyanos/eciton-orm">GitHub</a></p>
 
-<p class="count">Experimental, like Tetramorium itself: the API can change with every version.</p>
+<p class="count">Experimental, like Eciton itself: the API can change with every version.</p>
 </div></section>
 
 <section><div class="wide">
@@ -15,7 +15,7 @@ An ORM for [Tetramorium](https://terium.editiano.com), with SQLite and PostgreSQ
 
 There is nothing to generate and nothing to configure. A struct says what a row looks like, and its fields build the conditions.
 
-```terium
+```eciton
 struct User do
   id: Int
   name: String
@@ -57,7 +57,7 @@ adults = orm.from(User)
 
 A wrong name, a value of the wrong type or a field of another table does not compile.
 
-```terium
+```eciton
 #| import orm
 #| struct User do
 #|   id: Int
@@ -84,11 +84,11 @@ users |> orm.where(Post.id |> orm.equals(1))        # error: got Condition[Post]
 
 Every function takes the address of a database. Which one that is, stands in a single line.
 
-```terium
+```eciton
 db = sqlite.open("shop.db")?
 ```
 
-```terium
+```eciton
 #| import pg
 #| fn two() Result[Address[Pool], String] do
 db = pg.connect("postgres://app:secret@localhost/shop")?
@@ -105,7 +105,7 @@ db = pg.connect("postgres://app:secret@localhost/shop")?
 
 ## Schema changes are SQL that you can read
 
-Change a struct, and `terium do generate` writes the migration for it. You read the SQL, run it with `terium do migrate`, and commit it.
+Change a struct, and `eciton do generate` writes the migration for it. You read the SQL, run it with `eciton do migrate`, and commit it.
 
 ```sql
 alter table "users" add column "points" bigint not null default 7;

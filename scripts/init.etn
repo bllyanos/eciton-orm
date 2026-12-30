@@ -8,7 +8,7 @@ import results
 import strings
 import system
 
-## Writes `scripts/generate.terium`, `scripts/migrate.terium` and the folder `migrations`.
+## Writes `scripts/generate.etn`, `scripts/migrate.etn` and the folder `migrations`.
 struct Setup do
   ## For PostgreSQL, with the package `pg`. Without it, the project uses SQLite if it does not depend on `pg`.
   postgres: Bool
@@ -65,7 +65,7 @@ fn main() do
 end
 
 fn has_pg() Bool do
-  files.lines("terium.toml") |> results.unwrap_or([]) |> lists.any(line -> strings.starts_with(line, "pg = ") or strings.starts_with(line, "pg="))
+  files.lines("eciton.toml") |> results.unwrap_or([]) |> lists.any(line -> strings.starts_with(line, "pg = ") or strings.starts_with(line, "pg="))
 end
 
 fn work(is_postgres: Bool) Result[List[String], String] do
@@ -75,8 +75,8 @@ fn work(is_postgres: Bool) Result[List[String], String] do
     ("SQLite", "import options\nimport orm\nimport sqlite\nimport system", "sqlite.open(options.unwrap_or(system.env(\"DATABASE\"), \"app.db\"))")
   end
   all = [
-    ("scripts/generate.terium", strings.replace(GENERATE, "DIALECT", dialect)),
-    ("scripts/migrate.terium", MIGRATE |> strings.replace("IMPORTS", imports) |> strings.replace("CONNECT", connect)),
+    ("scripts/generate.etn", strings.replace(GENERATE, "DIALECT", dialect)),
+    ("scripts/migrate.etn", MIGRATE |> strings.replace("IMPORTS", imports) |> strings.replace("CONNECT", connect)),
     ("migrations/schema.json", "{\n  \"dialect\": \"#{dialect}\",\n  \"tables\": []\n}\n"),
   ]
   # Nothing is written if one of them is there, and nothing is overwritten.
@@ -92,11 +92,11 @@ fn work(is_postgres: Bool) Result[List[String], String] do
   Ok(lists.map(all, f -> "wrote " + f[0]) + [
     "",
     "Next:",
-    "  1. Add your structs to TABLES in scripts/generate.terium",
-    "  2. terium do generate",
-    "  3. terium do migrate",
+    "  1. Add your structs to TABLES in scripts/generate.etn",
+    "  2. eciton do generate",
+    "  3. eciton do migrate",
     "",
-    "For the server, add this to terium.toml, and `terium build` includes the migrations:",
+    "For the server, add this to eciton.toml, and `eciton build` includes the migrations:",
     "",
     "  [build]",
     "  scripts = [\"migrate\"]",

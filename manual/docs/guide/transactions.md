@@ -5,7 +5,7 @@ transaction makes them one: either all of them happen, or none.
 
 A transaction is a function that gets an address, and everything that is sent to it belongs together:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -58,7 +58,7 @@ With PostgreSQL it is `pg.transaction(db, tx -> ...)`. Everything else is the sa
 
 Here the second insert fails, as the title is there already, and so the author is gone too:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String

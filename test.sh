@@ -5,13 +5,13 @@
 #   ./test.sh                 the default version
 #   ./test.sh postgres:18     another image
 #
-# Environment variables: TERIUM is the Tetramorium executable, CPUS the cores to use, like `11` or `0-3`, and
-# PG a folder with tm-pg, to test against an unreleased version of it.
+# Environment variables: ECITON is the Eciton executable, CPUS the cores to use, like `11` or `0-3`, and
+# PG a folder with eciton-pg, to test against an unreleased version of it.
 set -e
 cd "$(dirname "$0")"
 image=${1:-postgres:17-alpine}
-terium=$(command -v "${TERIUM:-terium}")
-run="${CPUS:+nice -n 19 taskset -c $CPUS} $terium"
+eciton=$(command -v "${ECITON:-eciton}")
+run="${CPUS:+nice -n 19 taskset -c $CPUS} $eciton"
 $run test </dev/null
 
 work=$(mktemp -d)
@@ -22,15 +22,15 @@ trap 'exit 1' INT TERM
 # What `orm.init` writes compiles and works, and the first migration is applied once.
 new="$work/new"
 mkdir -p "$new/src"
-printf '[package]\nname = "new"\n\n[dependencies]\norm = { path = "%s" }\n' "$PWD" > "$new/terium.toml"
-printf 'pub struct Book do\n  id: Int\n  title: String\nend\n' > "$new/src/store.terium"
-printf 'fn main(), do: panic("not this one")\n' > "$new/src/main.terium"
+printf '[package]\nname = "new"\n\n[dependencies]\norm = { path = "%s" }\n' "$PWD" > "$new/eciton.toml"
+printf 'pub struct Book do\n  id: Int\n  title: String\nend\n' > "$new/src/store.etn"
+printf 'fn main(), do: panic("not this one")\n' > "$new/src/main.etn"
 (
   cd "$new"
   $run do orm.init
   $run format --check .
   $run check
-  sed -i 's/^import orm/import new.store\nimport orm/; s/# orm.schema(users.User)/orm.schema(store.Book)/' scripts/generate.terium
+  sed -i 's/^import orm/import new.store\nimport orm/; s/# orm.schema(users.User)/orm.schema(store.Book)/' scripts/generate.etn
   $run do generate
   $run do generate --check
   [ "$($run do migrate)" = "applied 1" ]
@@ -38,16 +38,16 @@ printf 'fn main(), do: panic("not this one")\n' > "$new/src/main.terium"
   if $run do orm.init; then exit 1; fi
 )
 
-# A project that depends on both packages, as orm itself does not depend on tm-pg.
+# A project that depends on both packages, as orm itself does not depend on eciton-pg.
 mkdir -p "$work/packages/orm"
-cp -r terium.toml src "$work/packages/orm"
+cp -r eciton.toml src "$work/packages/orm"
 cp -r postgres/tests "$work"
-printf '[package]\nname = "both"\n' > "$work/terium.toml"
+printf '[package]\nname = "both"\n' > "$work/eciton.toml"
 if [ -n "$PG" ]; then
   mkdir "$work/packages/pg"
-  cp -r "$PG/terium.toml" "$PG/src" "$work/packages/pg"
+  cp -r "$PG/eciton.toml" "$PG/src" "$work/packages/pg"
 else
-  (cd "$work" && $run add github.com/bllyanos/tm-pg)
+  (cd "$work" && $run add github.com/bllyanos/eciton-pg)
 fi
 
 docker run -d --name "$name" ${CPUS:+--cpuset-cpus "$CPUS"} --memory 512m -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=secret \
@@ -61,4 +61,4 @@ until docker exec "$name" pg_isready -q -h 127.0.0.1 -U postgres; do
   sleep 0.3
 done
 cd "$work"
-PG_PLACE="localhost:$port/postgres" $run test
+PG_PLACE="localhost:$port/postgres" $run test </dev/null

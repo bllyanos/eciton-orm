@@ -1,17 +1,17 @@
 # PostgreSQL
 
-The package `tm-pg` is a client for PostgreSQL that is written in Tetramorium itself, so there is no C library to install. The ORM uses it, and you can
+The package `eciton-pg` is a client for PostgreSQL that is written in Eciton itself, so there is no C library to install. The ORM uses it, and you can
 use it alone. This part is about the client.
 
 ```sh
-$ terium add github.com/bllyanos/tm-pg
+$ eciton add github.com/bllyanos/eciton-pg
 ```
 
 The module is called [`pg`](../modules/pg.md).
 
 ## Connecting
 
-```terium
+```eciton
 #| import pg
 #| fn work() Result[Address[Pool], String] do
 db = pg.connect("postgres://app:secret@localhost:5432/shop")?
@@ -40,7 +40,7 @@ So connect once, when the program starts, and pass the address around. Do not co
 - **Passwords** use SCRAM-SHA-256. The old MD5 is refused, and a password in clear text is only sent over TLS.
 - **The URL holds a password**, so it belongs into the environment, and not into your code:
 
-```terium
+```eciton
 #| import pg
 #| fn work() Result[Address[Pool], String] do
 db = pg.connect(system.env("DATABASE_URL") |> options.unwrap_or("postgres://app:secret@localhost/shop"))?

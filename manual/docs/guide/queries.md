@@ -14,7 +14,7 @@ until you execute it. These are the books of the examples:
 
 `where` takes a condition, and a condition begins with a field:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -77,7 +77,7 @@ would.
 
 Several `where` are combined with *and*. For everything else there are three functions that take a list:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -128,7 +128,7 @@ io.print(found |> lists.map(b -> b.title))     # => ["The Dispossessed"]
 
 ## Order and pages
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -193,7 +193,7 @@ io.print(newest |> orm.skip(2) |> orm.limit(2) |> orm.all(db)? |> lists.map(b ->
 
 ## Counting and deleting
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -246,7 +246,7 @@ io.print(orm.from(Book) |> orm.count(db)?)      # => 2
 
 As a query is a value, a function can take one and return another. That is how a search with optional filters stays readable:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -303,7 +303,7 @@ io.print(search(Some("ed"), Some(2000)) |> orm.all(db)? |> lists.map(b -> b.titl
 
 To see what will be sent, there is `orm.sql(query)`:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String

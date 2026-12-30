@@ -1,12 +1,12 @@
 # SQLite
 
-SQLite is a whole database in one file. It is a part of Tetramorium, in the module [`sqlite`](../library/sqlite.md), so there is no server, no
+SQLite is a whole database in one file. It is a part of Eciton, in the module [`sqlite`](../library/sqlite.md), so there is no server, no
 password, and nothing to install. The [guide](../guide/start.md) uses it all along, through the ORM. This part is about the database itself, which you
 can also use on its own.
 
 ## Opening
 
-```terium
+```eciton
 #| fn work() Result[Void, String] do
 db = sqlite.open("shop.db")?
 #|   call Close on db

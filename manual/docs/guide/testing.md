@@ -3,7 +3,7 @@
 SQLite makes this easy: every test gets a database of its own, in memory, in less than a millisecond. There is nothing to clean up, and
 the tests can run at the same time.
 
-```terium
+```eciton
 #| import assert
 #| import orm
 #| import sqlite
@@ -60,14 +60,14 @@ errors are different. A container is ready in a few seconds:
 
 ```sh
 $ docker run -d --rm --name shop-test -p 127.0.0.1:5433:5432 -e POSTGRES_PASSWORD=secret postgres:17-alpine -c fsync=off
-$ TEST_DB=postgres://postgres:secret@localhost:5433/postgres terium test
+$ TEST_DB=postgres://postgres:secret@localhost:5433/postgres eciton test
 $ docker stop shop-test
 ```
 
 `fsync=off` makes it faster, and is only for data that nobody needs. All tests share that server, so give each one a schema of its own. The
 parameter `search_path` in the URL says which one a connection uses:
 
-```terium
+```eciton
 #| import ids
 #| import pg
 fn empty_db() Address[Pool] do

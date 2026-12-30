@@ -2,7 +2,7 @@
 
 A pool takes three messages, just like a database of SQLite:
 
-```terium
+```eciton
 #| import pg
 struct Book do
   id: Int
@@ -39,7 +39,7 @@ struct or a map fills names like `:title`.
 
 **A list is several values.** To pass an array as one value, put it into another list:
 
-```terium
+```eciton
 #| import pg
 #| fn work() Result[Void, String] do
 #| db = pg.connect(options.unwrap(system.env("DATABASE_URL")))?
@@ -55,7 +55,7 @@ A statement with values is prepared once for each connection, and used again aft
 
 ## Types
 
-| PostgreSQL | Tetramorium |
+| PostgreSQL | Eciton |
 | --- | --- |
 | `int2`, `int4`, `int8` | `Int` |
 | `float4`, `float8` | `Float` |
@@ -70,7 +70,7 @@ A statement with values is prepared once for each connection, and used again aft
 
 A column of `jsonb` can go right into the field of a struct:
 
-```terium
+```eciton
 #| import pg
 struct Size do
   pages: Int
@@ -97,7 +97,7 @@ If a column has another name than the field, put `@pg.Name("created_at")` before
 
 ## Time limits
 
-A `call` waits 5 seconds, as always in Tetramorium. After that your program goes on, **but the server is still working** on the statement. Two things
+A `call` waits 5 seconds, as always in Eciton. After that your program goes on, **but the server is still working** on the statement. Two things
 help:
 
 - `call Query(...) on db within 60_000` waits longer, for a report that takes its time.

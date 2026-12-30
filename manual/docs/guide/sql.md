@@ -7,7 +7,7 @@ SQL, in as small a part as you need.
 
 `where_sql` takes the condition as text, and the values beside it:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -64,7 +64,7 @@ io.print(found |> lists.map(b -> b.title))     # => ["Kindred", "A Wizard of Ear
 
 `db` is the address of the database, so it also takes statements of your own. The rows go into whatever type you ask for:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -135,7 +135,7 @@ in one thing: values are `?` in SQLite, and `$1`, `$2` in PostgreSQL.
 Columns that are called `0.id` or `1.title` fill the structs of a tuple. The number says which one, and with a `?` behind it that one is an
 `Option`:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String

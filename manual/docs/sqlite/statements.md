@@ -8,7 +8,7 @@ A database takes three messages, and all of them return a `Result`:
 | `call Query(sql, values) on db` | all rows |
 | `call First(sql, values) on db` | the first row, or `None` |
 
-```terium
+```eciton
 #| fn work() Result[Void, String] do
 #| db = sqlite.open(":memory:")?
 call Run("create table books (id integer primary key, title text not null, year integer)") on db?
@@ -40,7 +40,7 @@ The type on the left is important: it says what a row is.
 | anything else | if there is only one column |
 | a tuple of structs | from columns like `0.id` and `1?.id`, for [joins](../guide/sql.md#joins-of-your-own) |
 
-```terium
+```eciton
 #| fn work() Result[Void, String] do
 #| db = sqlite.open(":memory:")?
 #| call Run("create table books (id integer primary key, title text not null, year integer)") on db?
@@ -59,7 +59,7 @@ A row that does not fit is an `Err`, for example if there is a NULL and the type
 
 ## Types
 
-| Tetramorium | SQLite |
+| Eciton | SQLite |
 | --- | --- |
 | `Int` | `integer` |
 | `Float` | `real` |
@@ -74,7 +74,7 @@ SQLite itself is generous about types: a column that is an `integer` accepts the
 
 ## Transactions
 
-```terium
+```eciton
 fn move(db: Address[Database], from: Int, to: Int) Result[Int, String] do
   sqlite.transaction(db, tx -> do
     call Run("update accounts set sum = sum - ? where id = ?", (10, from)) on tx?

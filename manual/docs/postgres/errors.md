@@ -3,7 +3,7 @@
 An `Err` is a string with what PostgreSQL said, and its error code at the end. `pg.code` takes the code out of it, so your program can
 decide what to do:
 
-```terium
+```eciton
 #| import pg
 fn sign_up(db: Address[Pool], name: String) String do
   match call Run("insert into users (name) values ($1)", name) on db do

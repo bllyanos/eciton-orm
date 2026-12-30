@@ -1,7 +1,0 @@
-[package]
-name = "orm"
-version = "0.8.0"
-terium = "0.7"
-description = "An experimental ORM for Tetramorium, with SQLite and PostgreSQL"
-license = "MIT OR Apache-2.0"
-repository = "github.com/bllyanos/tm-orm"

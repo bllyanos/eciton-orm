@@ -1,12 +1,12 @@
 # Introduction
 
-This ORM maps the structs of a [Tetramorium](https://terium.editiano.com) program to the tables of a database. You write structs and
+This ORM maps the structs of an [Eciton](https://terium.editiano.com) program to the tables of a database. You write structs and
 functions, and it writes the SQL that is always the same: creating tables, inserting, finding, updating, filtering, joining.
 
 It works with two databases:
 
-- **SQLite**, which is part of Tetramorium. The whole database is one file, and there is nothing to install.
-- **PostgreSQL**, with the package [`pg`](../postgres/index.md), a client that is written in Tetramorium itself.
+- **SQLite**, which is part of Eciton. The whole database is one file, and there is nothing to install.
+- **PostgreSQL**, with the package [`pg`](../postgres/index.md), a client that is written in Eciton itself.
 
 ## What it is like
 
@@ -23,8 +23,8 @@ It works with two databases:
 It does not track changes of objects, has no lazy relations, no callbacks before or after saving, and no validation. For
 the last one there is the module [`validations`](https://terium.editiano.com/guide/data.html) of the standard library.
 
-> **It is an experiment.** The API can change with every version, just like that of Tetramorium. These pages are about version 0.8,
-> which needs Tetramorium 0.7.
+> **It is an experiment.** The API can change with every version, just like that of Eciton. These pages are about version 0.8,
+> which needs Eciton 0.7.
 
 ## How to read this
 
@@ -32,4 +32,4 @@ The guide goes from the first table to a web server. All of its examples are abo
 SQLite. The parts [SQLite](../sqlite/index.md) and [PostgreSQL](../postgres/index.md) are about the databases themselves,
 also without the ORM. If you wonder which one to take, read [Which database?](databases.md) first.
 
-You should know a little Tetramorium. [Its book](https://terium.editiano.com/guide/index.html) begins at zero.
+You should know a little Eciton. [Its book](https://terium.editiano.com/guide/index.html) begins at zero.

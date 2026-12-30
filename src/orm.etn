@@ -1,6 +1,6 @@
 # An ORM for SQLite and PostgreSQL: structs are mapped to tables, and rows are decoded into structs.
 #
-# ```terium
+# ```eciton
 # #| import sqlite
 # #| import orm
 # #| struct User do
@@ -21,7 +21,7 @@
 # #| end
 # ```
 #
-# For PostgreSQL only the first line differs. It uses the package `tm-pg`:
+# For PostgreSQL only the first line differs. It uses the package `eciton-pg`:
 # `db = pg.connect("postgres://app:secret@localhost/shop")?`.
 #
 # Conditions are built from fields, so a wrong name or a value of the wrong type is a compile error.
@@ -138,7 +138,7 @@ end
 
 fn snake(name: String) String do
   # The type arguments of a generic type like `Page[User]` are not part of the name, and neither is the
-  # module, which Tetramorium 0.6 adds if two of them have a type with this name.
+  # module, which Eciton 0.6 adds if two of them have a type with this name.
   start = regex.replace(name, r"^([a-z0-9_]+\.)*([^\[]*).*$", "$2")
   small = lists.map(strings.chars(start), c -> if strings.lower(c) == c do c else "_" + strings.lower(c) end) |> lists.join("")
   if strings.starts_with(small, "_") do lists.join(lists.drop(strings.chars(small), 1), "") else small end
@@ -306,10 +306,10 @@ pub fn migrate(db: Address[Store], steps: List[String]) Result[Int, String], do:
 ## Applies the files of a folder that end in `.sql`, in the order of their names. Other files do not count,
 ## so this takes what `generate` writes:
 ##
-## ```terium migrations/0001_users.sql "create table users (id integer primary key);"
+## ```eciton migrations/0001_users.sql "create table users (id integer primary key);"
 ## ```
 ##
-## ```terium
+## ```eciton
 ## #| import assets
 ## #| import orm
 ## MIGRATIONS = assets.folder("migrations")
@@ -376,7 +376,7 @@ end
 ## Compares the tables of a database with structs, and returns the necessary changes. It is a dry run
 ## and changes nothing:
 ##
-## ```terium
+## ```eciton
 ## #| import orm
 ## #| struct User do
 ## #|   id: Int
@@ -716,10 +716,10 @@ struct Changes do
 end
 
 ## Writes the next migration into a folder: the SQL that leads from the structs of the last time to those
-## of now. It is meant for a script like `scripts/generate.terium`, takes its options from the command
+## of now. It is meant for a script like `scripts/generate.etn`, takes its options from the command
 ## line, and exits with code 1 after a mistake:
 ##
-## ```terium
+## ```eciton
 ## #| import orm
 ## #| struct User do
 ## #|   id: Int
@@ -1306,7 +1306,7 @@ pub fn skip[A](query: Select[A], count: Int) Select[A], do: query with (skipped:
 ## An inner join: returns each row together with every row of `other` that has the same value in the
 ## joined field. Rows without a match are omitted.
 ##
-## ```terium
+## ```eciton
 ## #| import orm
 ## #| struct User do
 ## #|   id: Int

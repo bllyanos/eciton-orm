@@ -4,21 +4,21 @@ In this chapter we make a project, store a few books in a database, and ask for 
 
 ## A project
 
-If you do not have Tetramorium yet, one line [installs it](https://terium.editiano.com/guide/start.html). Then make a project, and add the ORM:
+If you do not have Eciton yet, one line [installs it](https://terium.editiano.com/guide/start.html). Then make a project, and add the ORM:
 
 ```sh
-$ terium new shop
+$ eciton new shop
 $ cd shop
-$ terium add github.com/bllyanos/tm-orm
+$ eciton add github.com/bllyanos/eciton-orm
 ```
 
-SQLite is part of Tetramorium, so that is all.
+SQLite is part of Eciton, so that is all.
 
 ## The first table
 
-Put this into `src/main.terium`:
+Put this into `src/main.etn`:
 
-```terium
+```eciton
 import io
 import orm
 import sqlite
@@ -62,7 +62,7 @@ end
 done
 ```
 
-Run it with `terium run`. Let us go through it:
+Run it with `eciton run`. Let us go through it:
 
 - **`struct Book`** is a row of the table `books`. **`NewBook`** is a row that is not stored yet, so it has no `id`: the
   database makes one.
@@ -79,10 +79,10 @@ there are four books.
 Add the client, and change one line:
 
 ```sh
-$ terium add github.com/bllyanos/tm-pg
+$ eciton add github.com/bllyanos/eciton-pg
 ```
 
-```terium
+```eciton
 #| import pg
 #| fn work() Result[Address[Pool], String] do
 db = pg.connect("postgres://app:secret@localhost/shop")?

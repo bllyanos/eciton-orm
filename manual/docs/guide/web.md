@@ -2,7 +2,7 @@
 
 Let us put it all together: a small JSON API for the bookshop, with one file for the database, and one for the routes.
 
-```terium
+```eciton
 import http
 import json
 import lists

@@ -17,7 +17,7 @@ The functions of the ORM are the same for both. What is not:
 | | SQLite | PostgreSQL |
 | --- | --- | --- |
 | Where it is | a file, or memory | a server |
-| Package | none, it is part of Tetramorium | `tm-pg` |
+| Package | none, it is part of Eciton | `eciton-pg` |
 | Opening | `sqlite.open("shop.db")` | `pg.connect("postgres://...")` |
 | Transaction | `sqlite.transaction` | `pg.transaction` |
 | Values in your own SQL | `?` | `$1`, `$2` |
@@ -35,7 +35,7 @@ The functions of the ORM are the same for both. What is not:
 A program that only uses the ORM changes one line, and the type of its database: `Address[Database]` becomes `Address[Pool]`. Functions that
 take an `Address[Store]` work with both, and with transactions:
 
-```terium
+```eciton
 #| import orm
 #| struct Book do
 #|   id: Int

@@ -9,18 +9,18 @@ This chapter first shows what you do for a new column, and then what happens wit
 ## Setting it up
 
 ```sh
-$ terium do orm.init
-wrote scripts/generate.terium
-wrote scripts/migrate.terium
+$ eciton do orm.init
+wrote scripts/generate.etn
+wrote scripts/migrate.etn
 wrote migrations/schema.json
 ```
 
 These are two [scripts](https://terium.editiano.com/guide/tools.html#scripts) of your project, which are yours to change. One writes migrations,
 and the other one runs them. If your project uses the package `pg`, they are for PostgreSQL, and otherwise for SQLite.
 
-Add your structs to the list in `scripts/generate.terium`. A table that others refer to comes before them:
+Add your structs to the list in `scripts/generate.etn`. A table that others refer to comes before them:
 
-```terium
+```eciton
 import orm
 #| struct Book do
 #|   id: Int
@@ -37,10 +37,10 @@ fn main(), do: orm.generate("migrations", SQLite, TABLES)
 The first migration makes all tables:
 
 ```sh
-$ terium do generate
+$ eciton do generate
 + books
 wrote migrations/0001_books.sql
-$ terium do migrate
+$ eciton do migrate
 applied 1
 ```
 
@@ -48,7 +48,7 @@ applied 1
 
 **1. Change the struct.** Books get a rating:
 
-```terium
+```eciton
 struct Book do
   id: Int
   title: String
@@ -60,7 +60,7 @@ end
 **2. Generate the migration.** This needs no database:
 
 ```sh
-$ terium do generate
+$ eciton do generate
 + books.stars
 wrote migrations/0002_books_stars.sql
 ```
@@ -74,7 +74,7 @@ alter table "books" add column "stars" integer not null default 0;
 **4. Run it** on your computer:
 
 ```sh
-$ terium do migrate
+$ eciton do migrate
 applied 1
 ```
 
@@ -83,7 +83,7 @@ migration, and is what the next `generate` compares with. Do not change it yours
 
 ## On the server
 
-Let `terium build` put the script into the executable, with all migrations:
+Let `eciton build` put the script into the executable, with all migrations:
 
 ```toml
 [build]
@@ -91,12 +91,12 @@ scripts = ["migrate"]
 ```
 
 ```sh
-terium build . server
+eciton build . server
 ./server do migrate     # only runs what this database has not seen
 ./server
 ```
 
-`scripts/migrate.terium` opens the database that the environment variable `DATABASE` names, or `DATABASE_URL` for PostgreSQL. It exits
+`scripts/migrate.etn` opens the database that the environment variable `DATABASE` names, or `DATABASE_URL` for PostgreSQL. It exits
 with code 1 if a migration fails, so a deployment can stop there.
 
 ## When it asks or refuses
@@ -104,19 +104,19 @@ with code 1 if a migration fails, so a deployment can stop there.
 **A field with a new name** looks like one that is gone and one that is new, so it asks:
 
 ```sh
-$ terium do generate
+$ eciton do generate
 Is `name` a new name for `books.title`? [y/n] y
 ~ books.title -> name
 wrote migrations/0003_books_title_to_name.sql
 ```
 
-Where nobody can answer, say it with `terium do generate --rename books.title=name`. A renamed struct works the same way, with
+Where nobody can answer, say it with `eciton do generate --rename books.title=name`. A renamed struct works the same way, with
 `--rename books=novels`.
 
 **A field that is gone** does not delete anything. The column stays, and you get a note. Drop it when you are sure:
 
 ```sh
-terium do generate --drop books.shelf
+eciton do generate --drop books.shelf
 ```
 
 **A column that rows need a value for** is refused, because there may be rows already. Give the field a default, or make it an `Option`.
@@ -155,7 +155,7 @@ SQLite cannot change a column that exists. It takes a new table, copying the row
 - **Never change a migration that another database has seen.** `migrate` notices, and stops. Add a new one instead.
 - **Two people made a migration at the same time.** Git shows a conflict in `schema.json`, or `generate` finds two files with the same number.
   Keep the one that is on the main branch with its `schema.json`, delete your own file, and generate it again.
-- **In CI**, `terium do generate --check` fails if somebody changed a struct and forgot the migration.
+- **In CI**, `eciton do generate --check` fails if somebody changed a struct and forgot the migration.
 
 ## If you already have migrations
 
@@ -163,7 +163,7 @@ Say your folder has files that you wrote yourself, and they lead to the structs 
 next change is generated:
 
 ```sh
-terium do generate --baseline
+eciton do generate --baseline
 ```
 
 It believes you. To be sure, [compare a database](#comparing-with-a-database) with your structs first.
@@ -172,7 +172,7 @@ It believes you. To be sure, [compare a database](#comparing-with-a-database) wi
 
 Without files, the steps can also be a list in your program that only ever grows. `migrate_folder` does the same with the files of a folder.
 
-```terium
+```eciton
 STEPS = [
   "create table authors (id integer primary key, name text not null)",
   "alter table authors add column born integer",
@@ -203,7 +203,7 @@ The steps are stored in the table `orm_steps`.
 `plan` compares the tables that are really there with your structs, and returns what is missing.
 Say a book gets a rating, and is often looked up by its year. The column `shelf` is left over from an earlier version:
 
-```terium
+```eciton
 #| import orm
 #| import sqlite
 struct Book do
@@ -244,7 +244,7 @@ one list, and tables that others refer to first.
 
 This test does the same as `generate --check`, and it also proves that the SQL works, as it runs it:
 
-```terium
+```eciton
 #| import assert
 #| import orm
 #| import sqlite

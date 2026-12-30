@@ -7,7 +7,7 @@ This chapter is about single rows: storing one, finding it by its key, changing 
 
 The database makes the `id`, so a row that is not stored yet needs a struct without one:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -55,7 +55,7 @@ back is the whole `Author` as it is stored. Two rules make that comfortable:
 
 `find` returns an `Option`, as there may be no such row:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -103,9 +103,9 @@ end
 
 ## Updating
 
-Values never change in Tetramorium. So you make a new one using `with`, and store that:
+Values never change in Eciton. So you make a new one using `with`, and store that:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -154,7 +154,7 @@ io.print(cheaper.title, cheaper.price)     # => A Wizard of Earthsea 9.50
 lost. To change one column of a row that many want to change at once, count in the database, with
 [a statement of your own](sql.md#whole-statements):
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -199,7 +199,7 @@ call Run("update books set year = year + 1 where id = ?", 1) on db?
 
 It is an `Err` if no row has that key:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -247,7 +247,7 @@ io.print(orm.update(db, nobody))     # => Err("there is no row in authors with t
 
 `delete` returns whether the row was there:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String
@@ -298,7 +298,7 @@ To delete many rows, make a query for them, and end it with [`delete_all`](queri
 Constraints hold for everybody, also for the next program that uses this database. What breaks one is an `Err`, and the row is
 not stored:
 
-```terium
+```eciton
 #| struct Author do
 #|   id: Int
 #|   name: String

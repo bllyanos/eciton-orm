@@ -5,11 +5,11 @@
 #   manual/make.sh            writes the pages into manual/_site
 #   manual/make.sh <folder>   writes them there
 #
-# Environment variables: TERIUM is the Tetramorium executable, and CPUS the cores to use, like `11` or `0-3`.
+# Environment variables: ECITON is the Eciton executable, and CPUS the cores to use, like `11` or `0-3`.
 set -e
 to=$(realpath -m "${1:-$(dirname "$0")/_site}")
 cd "$(dirname "$0")"
-terium=$(command -v "${TERIUM:-terium}")
+eciton=$(command -v "${ECITON:-eciton}")
 name=orm-manual-$$
 trap 'docker rm -f -v "$name" >/dev/null 2>&1' EXIT
 trap 'exit 1' INT TERM
@@ -24,4 +24,4 @@ until docker exec "$name" pg_isready -q -h 127.0.0.1 -U postgres; do
   sleep 0.3
 done
 port=$(docker port "$name" 5432 | head -1 | sed 's/.*://')
-DATABASE_URL="postgres://postgres:secret@localhost:$port/postgres" ${CPUS:+taskset -c $CPUS} "$terium" docs . "$to"
+DATABASE_URL="postgres://postgres:secret@localhost:$port/postgres" ${CPUS:+taskset -c $CPUS} "$eciton" docs . "$to"

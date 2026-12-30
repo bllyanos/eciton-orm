@@ -7,7 +7,7 @@ Two parts of the standard library get better with a database that several machin
 The module [`jobs`](https://terium.editiano.com/guide/storage.html#jobs) is a queue for work that must not get lost. With a pool in place of a SQLite database, all
 machines work on the same queue:
 
-```terium
+```eciton
 #| import jobs
 #| import pg
 struct Email do
@@ -50,7 +50,7 @@ sending to ada@example.com
 The nodes of a [cluster](https://terium.editiano.com/guide/cluster.html) have to know each other's addresses. If all of them use the same database
 anyway, it can tell them:
 
-```terium
+```eciton
 #| import cluster
 #| import pg
 fn join(db: Address[Pool]) Void do

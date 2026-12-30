@@ -3,7 +3,7 @@
 PostgreSQL can tell your program that something happened, so nobody has to ask every second. `pg.listen` subscribes an actor to channels, and `pg.notify`
 sends to one:
 
-```terium
+```eciton
 import pg
 
 actor Orders do

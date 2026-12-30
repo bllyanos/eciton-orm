@@ -6,7 +6,7 @@ A model is a struct, and nothing else. In this chapter you see how it becomes a 
 
 These two are the bookshop of this guide:
 
-```terium
+```eciton
 struct Author do
   id: Int
   name: String
@@ -82,7 +82,7 @@ CREATE INDEX "books_author_index" on "books" ("author");
 
 A table with names from another time could be:
 
-```terium
+```eciton
 @orm.Table("tbl_customer")
 struct Customer do
   @orm.Key
@@ -121,7 +121,7 @@ In your program it is always `Customer.name`, whatever the column is called.
 - **Smaller integers** like `I32` and `U8` get a smaller column in PostgreSQL.
 - **A sum type** is stored by the name of its variant, as long as no variant has fields:
 
-```terium
+```eciton
 type Format = Paper | Audio | Digital
 
 struct Edition do

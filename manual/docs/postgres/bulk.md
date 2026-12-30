@@ -7,7 +7,7 @@ waits for the other.
 
 `copy_in` is the fastest way into a table:
 
-```terium
+```eciton
 #| import pg
 #| fn work() Result[Void, String] do
 #| db = pg.connect(options.unwrap(system.env("DATABASE_URL")))?
@@ -32,7 +32,7 @@ io.print(count)     # => 2
 
 `fold_rows` gives your function one row after the other, decoded into a type, and with it what the last call returned:
 
-```terium
+```eciton
 #| import pg
 struct Number do
   n: Int
@@ -55,7 +55,7 @@ io.print(sum)     # => 5000050000
 `fold_copy` does the same with the output of `copy ... to stdout`, as pieces of bytes. That is good for an export, right into a file or a
 response:
 
-```terium
+```eciton
 #| import pg
 #| fn work() Result[Void, String] do
 #| db = pg.connect(options.unwrap(system.env("DATABASE_URL")))?

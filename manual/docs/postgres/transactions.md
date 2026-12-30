@@ -2,7 +2,7 @@
 
 `pg.transaction` works like that of SQLite, and [the guide](../guide/transactions.md) explains the idea:
 
-```terium
+```eciton
 #| import pg
 fn move(db: Address[Pool], from: Int, to: Int, sum: Int) Result[Int, String] do
   pg.transaction(db, tx -> do
@@ -35,7 +35,7 @@ The second time there are only 20 left. The table forbids less than zero, so not
 Two transactions can read the same row, and then both change it, based on what they read. One change is lost. `for update` reserves the
 rows until the end of the transaction, so the second one waits, and then reads the new value:
 
-```terium
+```eciton
 #| import pg
 fn buy(db: Address[Pool], seat: Int, name: String) Result[Int, String] do
   pg.transaction(db, tx -> do

@@ -1,4 +1,4 @@
-# tetramorium-orm
+# tm-orm
 
 An ORM for [Tetramorium](https://github.com/bllyanos/tetramorium-lang), with support for SQLite and PostgreSQL. Structs are mapped to
 tables, queries are type-checked at compile time, and schema changes are generated as SQL migrations.
@@ -10,7 +10,7 @@ tables, queries are type-checked at compile time, and schema changes are generat
 ## Installation
 
 ```sh
-terium add github.com/bllyanos/tetramorium-orm
+terium add github.com/bllyanos/tm-orm
 ```
 
 SQLite is part of Tetramorium, so nothing else is needed for it. For PostgreSQL, see [below](#postgresql).
@@ -60,10 +60,10 @@ end
 
 ## PostgreSQL
 
-The API is the same with a connection pool of [tetramorium-pg](https://github.com/bllyanos/tetramorium-pg):
+The API is the same with a connection pool of [tm-pg](https://github.com/bllyanos/tm-pg):
 
 ```sh
-terium add github.com/bllyanos/tetramorium-pg
+terium add github.com/bllyanos/tm-pg
 ```
 
 ```terium
@@ -71,7 +71,7 @@ db = pg.connect("postgres://app:secret@localhost/shop")?
 orm.create(db, User)?
 ```
 
-It does not depend on tetramorium-pg, so it is not installed in projects that only use SQLite.
+It does not depend on tm-pg, so it is not installed in projects that only use SQLite.
 
 | Field type | SQLite | PostgreSQL |
 | --- | --- | --- |

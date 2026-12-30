@@ -1,10 +1,10 @@
 # PostgreSQL
 
-The package `tetramorium-pg` is a client for PostgreSQL that is written in Tetramorium itself, so there is no C library to install. The ORM uses it, and you can
+The package `tm-pg` is a client for PostgreSQL that is written in Tetramorium itself, so there is no C library to install. The ORM uses it, and you can
 use it alone. This part is about the client.
 
 ```sh
-$ terium add github.com/bllyanos/tetramorium-pg
+$ terium add github.com/bllyanos/tm-pg
 ```
 
 The module is called [`pg`](../modules/pg.md).

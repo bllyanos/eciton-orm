@@ -21,7 +21,7 @@
 # #| end
 # ```
 #
-# For PostgreSQL only the first line differs. It uses the package `tetramorium-pg`:
+# For PostgreSQL only the first line differs. It uses the package `tm-pg`:
 # `db = pg.connect("postgres://app:secret@localhost/shop")?`.
 #
 # Conditions are built from fields, so a wrong name or a value of the wrong type is a compile error.

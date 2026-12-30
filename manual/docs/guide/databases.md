@@ -17,7 +17,7 @@ The functions of the ORM are the same for both. What is not:
 | | SQLite | PostgreSQL |
 | --- | --- | --- |
 | Where it is | a file, or memory | a server |
-| Package | none, it is part of Tetramorium | `tetramorium-pg` |
+| Package | none, it is part of Tetramorium | `tm-pg` |
 | Opening | `sqlite.open("shop.db")` | `pg.connect("postgres://...")` |
 | Transaction | `sqlite.transaction` | `pg.transaction` |
 | Values in your own SQL | `?` | `$1`, `$2` |

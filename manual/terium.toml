@@ -4,4 +4,4 @@ terium = "0.7"
 
 [dependencies]
 orm = { path = ".." }
-pg = { git = "github.com/bllyanos/tetramorium-pg", version = "0.8.0" }
+pg = { git = "github.com/bllyanos/tm-pg", version = "0.8.0" }

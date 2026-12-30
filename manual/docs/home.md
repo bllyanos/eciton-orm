@@ -4,7 +4,7 @@
 
 An ORM for [Tetramorium](https://terium.editiano.com), with SQLite and PostgreSQL. The compiler checks your queries, and SQL is never far away.
 
-<p class="next"><a href="guide/start.html">Get started</a> <a href="guide/index.html">Read the guide</a> <a href="https://github.com/bllyanos/tetramorium-orm">GitHub</a></p>
+<p class="next"><a href="guide/start.html">Get started</a> <a href="guide/index.html">Read the guide</a> <a href="https://github.com/bllyanos/tm-orm">GitHub</a></p>
 
 <p class="count">Experimental, like Tetramorium itself: the API can change with every version.</p>
 </div></section>

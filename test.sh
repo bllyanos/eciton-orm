@@ -6,7 +6,7 @@
 #   ./test.sh postgres:18     another image
 #
 # Environment variables: TERIUM is the Tetramorium executable, CPUS the cores to use, like `11` or `0-3`, and
-# PG a folder with tetramorium-pg, to test against an unreleased version of it.
+# PG a folder with tm-pg, to test against an unreleased version of it.
 set -e
 cd "$(dirname "$0")"
 image=${1:-postgres:17-alpine}
@@ -38,7 +38,7 @@ printf 'fn main(), do: panic("not this one")\n' > "$new/src/main.terium"
   if $run do orm.init; then exit 1; fi
 )
 
-# A project that depends on both packages, as orm itself does not depend on tetramorium-pg.
+# A project that depends on both packages, as orm itself does not depend on tm-pg.
 mkdir -p "$work/packages/orm"
 cp -r terium.toml src "$work/packages/orm"
 cp -r postgres/tests "$work"
@@ -47,7 +47,7 @@ if [ -n "$PG" ]; then
   mkdir "$work/packages/pg"
   cp -r "$PG/terium.toml" "$PG/src" "$work/packages/pg"
 else
-  (cd "$work" && $run add github.com/bllyanos/tetramorium-pg)
+  (cd "$work" && $run add github.com/bllyanos/tm-pg)
 fi
 
 docker run -d --name "$name" ${CPUS:+--cpuset-cpus "$CPUS"} --memory 512m -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=secret \

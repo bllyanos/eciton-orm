@@ -1,2 +1,2 @@
 # Which packages this project has, and which files. Tetramorium writes this. It belongs into Git.
-pg 0.8.0 github.com/bllyanos/tetramorium-pg 392e732d0f5d56bc9919f3a979ceaa8f9fa5230c sha256:d199485551652f1b44e43a0fada64b42cca89e7c83ea7b292356e5276934fda3
+pg 0.8.0 github.com/bllyanos/tm-pg 392e732d0f5d56bc9919f3a979ceaa8f9fa5230c sha256:d199485551652f1b44e43a0fada64b42cca89e7c83ea7b292356e5276934fda3

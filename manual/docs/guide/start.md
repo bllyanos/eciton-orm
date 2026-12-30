@@ -9,7 +9,7 @@ If you do not have Tetramorium yet, one line [installs it](https://terium.editia
 ```sh
 $ terium new shop
 $ cd shop
-$ terium add github.com/bllyanos/tetramorium-orm
+$ terium add github.com/bllyanos/tm-orm
 ```
 
 SQLite is part of Tetramorium, so that is all.
@@ -79,7 +79,7 @@ there are four books.
 Add the client, and change one line:
 
 ```sh
-$ terium add github.com/bllyanos/tetramorium-pg
+$ terium add github.com/bllyanos/tm-pg
 ```
 
 ```terium

@@ -119,4 +119,4 @@ goes on. So a function can use a transaction without knowing whether its caller 
 
 A transaction holds locks. In SQLite, everybody else who wants to write waits until it is over. So do slow things before or after it, like
 calling another server or hashing a password. What has to follow a commit for sure, like sending a mail, belongs into a
-[job](https://terium.editiano.com/guide/storage.html#jobs) that is added inside the transaction.
+[job](https://eciton.editiano.com/guide/storage.html#jobs) that is added inside the transaction.

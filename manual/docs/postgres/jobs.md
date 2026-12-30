@@ -4,7 +4,7 @@ Two parts of the standard library get better with a database that several machin
 
 ## Background jobs
 
-The module [`jobs`](https://terium.editiano.com/guide/storage.html#jobs) is a queue for work that must not get lost. With a pool in place of a SQLite database, all
+The module [`jobs`](https://eciton.editiano.com/guide/storage.html#jobs) is a queue for work that must not get lost. With a pool in place of a SQLite database, all
 machines work on the same queue:
 
 ```eciton
@@ -47,7 +47,7 @@ sending to ada@example.com
 
 ## Nodes that find each other
 
-The nodes of a [cluster](https://terium.editiano.com/guide/cluster.html) have to know each other's addresses. If all of them use the same database
+The nodes of a [cluster](https://eciton.editiano.com/guide/cluster.html) have to know each other's addresses. If all of them use the same database
 anyway, it can tell them:
 
 ```eciton

@@ -2,7 +2,7 @@
 
 # Your structs are the tables
 
-An ORM for [Eciton](https://terium.editiano.com), with SQLite and PostgreSQL. The compiler checks your queries, and SQL is never far away.
+An ORM for [Eciton](https://eciton.editiano.com), with SQLite and PostgreSQL. The compiler checks your queries, and SQL is never far away.
 
 <p class="next"><a href="guide/start.html">Get started</a> <a href="guide/index.html">Read the guide</a> <a href="https://github.com/bllyanos/eciton-orm">GitHub</a></p>
 

@@ -4,7 +4,7 @@ In this chapter we make a project, store a few books in a database, and ask for 
 
 ## A project
 
-If you do not have Eciton yet, one line [installs it](https://terium.editiano.com/guide/start.html). Then make a project, and add the ORM:
+If you do not have Eciton yet, one line [installs it](https://eciton.editiano.com/guide/start.html). Then make a project, and add the ORM:
 
 ```sh
 $ eciton new shop

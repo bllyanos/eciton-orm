@@ -52,7 +52,7 @@ db = pg.connect(system.env("DATABASE_URL") |> options.unwrap_or("postgres://app:
 ## Under a supervisor
 
 `pg.connect` ends the pool together with the actor that called it. In a larger program it can be the child of a
-[supervisor](https://terium.editiano.com/guide/supervision.html), with the settings that `pg.settings(url)` reads from a URL.
+[supervisor](https://eciton.editiano.com/guide/supervision.html), with the settings that `pg.settings(url)` reads from a URL.
 
 ## How large should the pool be?
 

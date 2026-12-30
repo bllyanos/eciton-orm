@@ -15,7 +15,7 @@ wrote scripts/migrate.etn
 wrote migrations/schema.json
 ```
 
-These are two [scripts](https://terium.editiano.com/guide/tools.html#scripts) of your project, which are yours to change. One writes migrations,
+These are two [scripts](https://eciton.editiano.com/guide/tools.html#scripts) of your project, which are yours to change. One writes migrations,
 and the other one runs them. If your project uses the package `pg`, they are for PostgreSQL, and otherwise for SQLite.
 
 Add your structs to the list in `scripts/generate.etn`. A table that others refer to comes before them:

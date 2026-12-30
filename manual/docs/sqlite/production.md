@@ -21,7 +21,7 @@ end
 ```
 
 The new file must not exist yet, so put the time into its name. It is complete once this returned an `Ok`. Then copy it to another machine, and try
-from time to time whether you can restore it. [Backups](https://terium.editiano.com/guide/trouble.html#backups) in the book of Eciton says
+from time to time whether you can restore it. [Backups](https://eciton.editiano.com/guide/trouble.html#backups) in the book of Eciton says
 how, step by step.
 
 ## Making it fast

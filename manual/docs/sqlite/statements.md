@@ -89,6 +89,6 @@ end
 
 Two modules keep their data in a database of `sqlite`, beside your tables, and take part in your transactions:
 
-- [`kv`](https://terium.editiano.com/guide/storage.html#key-value-store) is a typed store for keys and values: settings, sessions, counters. It can tell
+- [`kv`](https://eciton.editiano.com/guide/storage.html#key-value-store) is a typed store for keys and values: settings, sessions, counters. It can tell
   an actor when something changes.
-- [`jobs`](https://terium.editiano.com/guide/storage.html#jobs) is a queue for work that must not get lost, like sending mails.
+- [`jobs`](https://eciton.editiano.com/guide/storage.html#jobs) is a queue for work that must not get lost, like sending mails.

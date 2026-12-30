@@ -3,9 +3,9 @@
 An ORM for [Eciton](https://github.com/bllyanos/eciton-lang), with support for SQLite and PostgreSQL. Structs are mapped to
 tables, queries are type-checked at compile time, and schema changes are generated as SQL migrations.
 
-**Status: experimental**, like Eciton itself. The API can change with every version. It needs Eciton 0.7.
+**Status: experimental**, like Eciton itself. The API can change with every version. It needs Eciton 0.8.
 
-**[Documentation](https://terium.editiano.com/orm/)**: a guide, both databases, and the whole API
+**[Documentation](https://eciton.editiano.com/orm/)**: a guide, both databases, and the whole API
 
 ## Installation
 
@@ -169,7 +169,7 @@ eciton do migrate         # runs what this database has not seen yet
 ```
 
 It asks if a field may only have a new name, never drops anything on its own, and refuses what rows that exist would not survive. The
-[documentation](https://terium.editiano.com/orm/guide/migrations.html) shows it step by step.
+[documentation](https://eciton.editiano.com/orm/guide/migrations.html) shows it step by step.
 
 ### Comparing with a database
 
@@ -211,10 +211,10 @@ eciton test       # with SQLite
 ./test.sh        # and with a PostgreSQL in Docker too
 ```
 
-`manual/make.sh` makes the [documentation](https://terium.editiano.com/orm/) out of `manual/docs`, and runs all code in it, with a PostgreSQL in Docker
+`manual/make.sh` makes the [documentation](https://eciton.editiano.com/orm/) out of `manual/docs`, and runs all code in it, with a PostgreSQL in Docker
 too.
 
-`./test.sh postgres:18` uses another PostgreSQL image. A release is a Git tag like `v0.8.0`, with the same version in
+`./test.sh postgres:18` uses another PostgreSQL image. A release is a Git tag like `v0.9.0`, with the same version in
 `eciton.toml`.
 
 ## License

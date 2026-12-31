@@ -138,6 +138,7 @@ end
 #| fn struct_row(db: Address[Database]) Result[Edition, String], do: orm.insert(db, Edition, Edition(id: 1, format: Audio))
 ```
 
+- **A sum type whose variants have fields** needs a decision first: [a case study](sum-types.md).
 - **A point in time** is best an `Int`, as `time.now()` returns it: the milliseconds since 1970.
 - **Money** is a `Decimal`, and never a `Float`.
 - **Newtypes** are not supported yet. Such a field is stored as text, whatever is in it.

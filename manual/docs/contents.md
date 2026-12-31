@@ -24,6 +24,8 @@
 
 ### [In a web server](guide/web.md)
 
+### [Case study: orders with a sum type](guide/sum-types.md)
+
 ## SQLite
 
 - [Overview](sqlite/index.md)

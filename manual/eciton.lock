@@ -1,2 +1,2 @@
 # Which packages this project has, and which files. Eciton writes this. It belongs into Git.
-pg 0.10.0 github.com/bllyanos/eciton-pg 8db86918f08e60398f1cd7316b0dc024e93922e8 sha256:815b39112fbc9ad85d58c44c0379ccece16b08db25acebf93fe3abbd65182a01
+pg 0.11.0 github.com/bllyanos/eciton-pg e7d02bf32b17a7c5fad9396f34677885a0b3c557 sha256:4c956646fd07cb4039dfcb963239570bdf5be54cf08ae097fb4222865c7d180f

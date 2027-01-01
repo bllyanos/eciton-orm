@@ -1,7 +1,7 @@
 [package]
 name = "manual"
-eciton = "0.11"
+eciton = "0.12"
 
 [dependencies]
 orm = { path = ".." }
-pg = { git = "github.com/bllyanos/eciton-pg", version = "0.12.0" }
+pg = { git = "github.com/bllyanos/eciton-pg", version = "0.13.0" }

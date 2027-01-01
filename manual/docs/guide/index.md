@@ -24,7 +24,7 @@ It does not track changes of objects, has no lazy relations, no callbacks before
 the last one there is the module [`validations`](https://eciton.editiano.com/guide/data.html) of the standard library.
 
 > **It is an experiment.** The API can change with every version, just like that of Eciton. These pages are about version 0.10,
-> which needs Eciton 0.10.
+> which needs Eciton 0.11.
 
 ## How to read this
 

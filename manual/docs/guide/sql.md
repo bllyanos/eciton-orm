@@ -58,6 +58,7 @@ io.print(found |> lists.map(b -> b.title))     # => ["Kindred", "A Wizard of Ear
 - **`?` is a place for a value**, with both databases. A tuple or a list fills them in their order, and one value alone fills the
   only one. **Never put a value into the text**, or somebody will send you SQL as their name.
 - **`??` is a real question mark**, for the operators of `jsonb` in PostgreSQL.
+- **`->>` takes a part out of JSON**, for a field with [`@orm.Json`](sum-types.md#asking-for-a-variant): `status ->> 'receipt' = ?`.
 - **Names are those of the columns**, and nobody checks them before the program runs. A wrong one is an `Err` from the database.
 
 ## Whole statements

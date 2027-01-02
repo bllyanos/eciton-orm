@@ -1,7 +1,8 @@
 # Case study: orders with a sum type
 
 A sum type says exactly what a thing can be. A table has rows, and each row has the same columns. This page is about how to bring the
-two together: what was tried, what was rejected, and where the glue goes.
+two together: first [the short way](#one-annotation), which is one annotation, and then
+[the long way](#when-the-table-should-differ-from-the-type), for a table that should differ from the type.
 
 ## What it should do
 
@@ -34,22 +35,184 @@ end
 There is no paid order without a receipt, as one cannot write it down. All rules of the shop get this type, and none of them has to
 check whether the parcel is there.
 
-## Three ways into a table
+## One annotation
 
-The ORM stores a sum type by the name of its variant, as long as [no variant has fields](models.md#types). These have some, so an
-`insert` of this `Order` with a paid status is an `Err`. That is good, as there is a decision to make:
+The ORM stores a sum type by the name of its variant, as long as [no variant has fields](models.md#types). These have some, so the field
+says that it is stored as JSON:
+
+```eciton
+#| import io
+#| import orm
+#| import results
+#| import sqlite
+#| type Status =
+#|   | Open
+#|   | Paid(at: Int, receipt: String)
+#|   | Sent(at: Int, receipt: String, parcel: String)
+#|   | Cancelled(why: String)
+#|
+struct Order do
+  id: Int
+  customer: String
+  total: Decimal
+  @orm.Json
+  status: Status
+end
+
+#| fn work() Result[Void, String] do
+#| db = sqlite.open(":memory:")?
+#| orm.create(db, Order)?
+#| orm.insert(db, Order, Order(id: 1, customer: "ada", total: Decimal("12.50"), status: Open))?
+order = orm.insert(db, Order, Order(id: 2, customer: "bob", total: Decimal("8"), status: Paid(at: 1_000, receipt: "R7")))?
+sent = orm.update(db, order with (status: Sent(at: 1_000, receipt: "R7", parcel: "P1")))?
+io.print(sent.status)      # => Sent(1000, "R7", "P1")
+#|   Ok()
+#| end
+#| fn main(), do: results.unwrap(work())
+```
+
+That is all. `insert`, `update`, `find`, joins and groups take and return the type itself. The column is `jsonb` in PostgreSQL, and in
+SQLite text that has to be valid JSON:
+
+| Value | Column |
+| --- | --- |
+| `Open` | `"Open"` |
+| `Paid(at: 1_000, receipt: "R7")` | `{"type": "Paid", "at": 1000, "receipt": "R7"}` |
+
+Every variant has its own JSON, so two of them can have a field of the same name, also with different types. A field can be whatever
+[`json`](https://eciton.editiano.com/library/json.html) can write: an Option, a Decimal with all of its digits, a list, another sum type.
+
+### Asking for a variant
+
+`is_variant` takes the name of a variant, whatever its fields are. For a field of a variant there is [SQL](sql.md), which is the same for
+both databases:
+
+```eciton
+#| import io
+#| import lists
+#| import orm
+#| import results
+#| import sqlite
+#| type Status =
+#|   | Open
+#|   | Paid(at: Int, receipt: String)
+#|   | Sent(at: Int, receipt: String, parcel: String)
+#|   | Cancelled(why: String)
+#|
+#| struct Order do
+#|   id: Int
+#|   customer: String
+#|   total: Decimal
+#|   @orm.Json
+#|   status: Status
+#| end
+#|
+#| fn work() Result[Void, String] do
+#| db = sqlite.open(":memory:")?
+#| orm.create(db, Order)?
+#| for (id, status) in [(1, Open), (2, Paid(at: 3_000, receipt: "R7")), (3, Paid(at: 2_000, receipt: "R8")), (4, Cancelled(why: "too late"))] do
+#|   orm.insert(db, Order, Order(id:, customer: "ada", total: Decimal("12.50"), status:))?
+#| end
+# What waits to be sent, the oldest first.
+waiting = orm.from(Order)
+  |> orm.where(Order.status |> orm.is_variant("Paid"))
+  |> orm.order_by_sql("cast(status ->> 'at' as bigint)")
+  |> orm.all(db)?
+io.print(waiting |> lists.map(o -> o.id))      # => [3, 2]
+
+found = orm.from(Order) |> orm.where_sql("status ->> 'receipt' = ?", "R7") |> orm.all(db)?
+io.print(found |> lists.map(o -> o.id))        # => [2]
+#|
+#| wrong = orm.from(Order) |> orm.where(Order.status |> orm.is_variant("Payed")) |> orm.all(db)
+io.print(wrong)      # => Err("Status has no variant `Payed`. It has Open, Paid, Sent, Cancelled")
+#| call Run("create index orders_paid_at on orders (cast(status ->> 'at' as bigint))") on db?
+#|   Ok()
+#| end
+#| fn main(), do: results.unwrap(work())
+```
+
+- **The name of a variant is checked when the query runs**, and a wrong one is an `Err`. The names in SQL are checked by nobody, and a
+  wrong one finds nothing.
+- **`->>` gives text** in PostgreSQL, so a number needs the `cast`.
+- **`equals`, `order_by` and the others are an `Err`** for such a field, as the same value can be written in several ways. `is_null`
+  works, if the field is an Option.
+- **An index** on a field of a variant is a step that you [write yourself](migrations.md#writing-sql-yourself):
+  `create index orders_paid_at on orders (cast(status ->> 'at' as bigint))`.
+
+### A row that does not fit
+
+The table may hold what the type does not allow: somebody has repaired a row by hand, or an old program has written it. It does not
+turn into a parcel to nowhere three functions later, but into an `Err` with its key, where it is read:
+
+```eciton
+#| import io
+#| import orm
+#| import results
+#| import sqlite
+#| type Status =
+#|   | Open
+#|   | Paid(at: Int, receipt: String)
+#|   | Sent(at: Int, receipt: String, parcel: String)
+#|   | Cancelled(why: String)
+#|
+#| struct Order do
+#|   id: Int
+#|   customer: String
+#|   total: Decimal
+#|   @orm.Json
+#|   status: Status
+#| end
+#|
+#| fn work() Result[Void, String] do
+#| db = sqlite.open(":memory:")?
+#| orm.create(db, Order)?
+#| orm.insert(db, Order, Order(id: 7, customer: "eve", total: Decimal("5"), status: Open))?
+call Run("""update orders set status = '{"type": "Paid", "at": 1000}' where id = 7""") on db?
+io.print(orm.find(db, Order, 7))      # => Err("a row does not fit: orders with id 7: status: `receipt` is missing")
+#|   Ok()
+#| end
+#| fn main(), do: results.unwrap(work())
+```
+
+`all` is an `Err` too if one of its rows does not fit, so nothing is left out silently.
+
+### When the type changes
+
+The column stays the same, so [`generate`](migrations.md) has nothing to do. What changes is which rows fit:
+
+| Change | Old rows |
+| --- | --- |
+| a new variant | fit |
+| a new field that is an Option, or has a default | fit |
+| any other new field | are an `Err`, until an `update` adds it |
+| a variant with a new name | are an `Err`. Write `@json.Name("Paid")` before the variant to keep the old name in the table, or change the rows with an `update` |
+| a variant that is gone | are an `Err`. Change them first |
+
+The ORM cannot see these changes, as the table does not know the variants. So write the `update` into
+[a migration](migrations.md#writing-sql-yourself) together with the change of the type. For the same reason there is no `check` constraint
+for each variant: the ORM only makes sure that the column is JSON.
+
+A field without `@orm.Json` that gets it later needs a decision too, as the names that are there are no JSON yet. `generate` says what
+to do.
+
+## When the table should differ from the type
+
+The rest of this page is the long way. First, all three ways next to each other:
 
 | | What the table looks like | Good | Bad |
 | --- | --- | --- | --- |
-| **One column with JSON** | `status = '{"type":"Paid","at":…}'` | two lines of code | the database cannot see into it: no index, no foreign key |
+| **One column with JSON** | `status = '{"type":"Paid","at":…}'` | one annotation | the compiler does not check conditions on a field, and there is no foreign key from it |
 | **A table for each variant** | `payments`, `parcels`, `cancellations` | no empty columns | every read is a join, and nothing says which one counts |
-| **One column for the name, and one for each field** | `stage`, `paid_at`, `receipt`, `parcel`, `why` | easy to query, and to read by people | many columns are NULL, and wrong combinations are possible |
+| **One column for the name, and one for each field** | `stage`, `paid_at`, `receipt`, `parcel`, `why` | easy to query, and to read by people | glue that you write yourself, many columns are NULL, and wrong combinations are possible |
 
-What decides it is the question that is asked most: *which orders wait to be sent, the oldest first?* That needs `stage` and `paid_at` as
-columns. So it is the third one. Its weakness, the wrong combinations, is what the rest of this page is about.
+Take the JSON, unless there is a reason against it. Tables of their own are right as soon as there can be several, like an order that is
+paid in two parts. Columns are right if
 
-JSON is right for what is only ever read as a whole, like the settings of a user. Tables of their own are right as soon as there can be
-several, like an order that is paid in two parts.
+- most queries are about the fields of the variants, and the compiler should check them,
+- a field refers to another table, like a parcel in `parcels`,
+- other programs or reports read the table, or it is there already.
+
+Say that our shop has such reports. So it is the third one. Its weakness, the wrong combinations, is what the rest of this page is about.
 
 ## Two types, and each does one thing well
 
@@ -140,8 +303,7 @@ end
 #| fn main(), do: io.print("ok")
 ```
 
-On the way back it can. The table may hold what the type does not allow: somebody has repaired a row by hand, or an old program has
-written it. So this one returns a `Result`:
+On the way back it can, as [a row may not fit](#a-row-that-does-not-fit). So this one returns a `Result`:
 
 ```eciton
 #| import io
@@ -194,8 +356,7 @@ fn needed(None, column), do: Err("#{column} is missing")
 #| fn main(), do: io.print("ok")
 ```
 
-A row that makes no sense is found here, at the border, and with its number. It does not turn into a parcel to nowhere three functions
-later:
+A row that makes no sense is found here, at the border, and with its number:
 
 ```eciton
 #| import io
@@ -614,10 +775,10 @@ A new variant belongs into that list. The compiler does not remind you of this o
 ## The steps, for your own type
 
 1. Write the sum type first, as if there were no database.
-2. Which questions will the table be asked? What they need becomes columns. The rest may be JSON.
-3. Write a struct for the row, with the name of the variant and an `Option` for each field.
+2. Put `@orm.Json` before the field. For most tables, that is the last step.
+3. If the table should differ from the type, write a struct for the row, with the name of the variant and an `Option` for each field.
 4. Write `to_row`, which cannot fail, and `from_row`, which can.
 5. Keep the rules on the sum type, and read, apply and write in one transaction.
 6. Test that everything comes back as it was.
 
-**When is it too much?** If the variants have no fields, all of this is one line: put the type into the struct, and the ORM stores it.
+**When is it too much?** If the variants have no fields, not even the annotation is needed: put the type into the struct, and the ORM stores it.

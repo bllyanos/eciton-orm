@@ -75,6 +75,26 @@ pub annotation Index
 ## A foreign key: `@orm.References("users(id)")`.
 pub annotation References(to: String)
 
+## Stores the whole value as JSON in one column: a sum type whose variants have fields, a struct, a list or a
+## map. The column is `jsonb` in PostgreSQL, and text that has to be valid JSON in SQLite.
+##
+## ```eciton
+## #| import orm
+## type Status =
+##   | Open
+##   | Paid(at: Int, receipt: String)
+##
+## struct Order do
+##   id: Int
+##   @orm.Json
+##   status: Status
+## end
+## ```
+##
+## `is_variant` asks for the rows with one of the variants. A row whose JSON does not fit the type is an `Err` with
+## its key, from every function that reads it.
+pub annotation Json
+
 ## A query that has not been executed yet. `from` creates one.
 pub struct Select[A] do
   # One for each table.
@@ -115,6 +135,8 @@ struct Piece do
   values: List[Json] = []
   # For each value, whether it is Bytes, which are a base64 string in Json.
   are_bytes: List[Bool] = []
+  # Why there is no such condition.
+  wrong: Option[String] = None
 end
 
 # ---- metadata of a struct
@@ -125,6 +147,8 @@ struct Column do
   label: String
   # The alias if the row is decoded from JSON, as with PostgreSQL.
   json_label: String
+  # Whether it has the annotation `Json`.
+  is_json: Bool
   field: reflection.Field
 end
 
@@ -147,17 +171,17 @@ end
 fn columns[A](of: Type[A]) List[Column] do
   reflection.fields(of) |> lists.map(field -> do
     label = options.unwrap_or(reflection.note(field, sqlite.Name), field.name)
-    Column(name: options.unwrap_or(reflection.note(field, Name), label), label:, json_label: options.unwrap_or(reflection.note(field, json.Name), label), field:)
+    Column(name: options.unwrap_or(reflection.note(field, Name), label), label:, json_label: options.unwrap_or(reflection.note(field, json.Name), label), is_json: options.is_some(reflection.note(field, Json)), field:)
   end)
 end
 
 fn key[A](of: Type[A]) Result[Column, String] do
-  all = columns(of)
+  key_among(columns(of)) |> options.ok_or("#{reflection.name(of)} has no field `id`, and none with @orm.Key")
+end
+
+fn key_among(all: List[Column]) Option[Column] do
   marked = lists.find(all, c -> options.is_some(reflection.note(c.field, Key)))
-  match if marked == None do lists.find(all, c -> c.name == "id") else marked end do
-    Some(column) -> Ok(column)
-    None -> Err("#{reflection.name(of)} has no field `id`, and none with @orm.Key")
-  end
+  if marked == None do lists.find(all, c -> c.name == "id") else marked end
 end
 
 # ---- tables
@@ -174,6 +198,7 @@ end
 ## | `String` | `text` | `text` |
 ## | `Bytes` | `blob` | `bytea` |
 ## | `List[Int]` | | `bigint[]` |
+## | any with `Json` | `json text` | `jsonb` |
 ##
 ## An Option is a nullable column. Other types are stored as text, which works for a sum type whose
 ## variants have no fields. The default of a number or a Bool becomes the default of the column. An
@@ -233,7 +258,7 @@ end
 
 fn line(column: Column, is_key: Bool, dialect: Dialect) String do
   field = column.field
-  there = kind_of(bare_kind(field.kind), dialect)
+  there = type_of(column, dialect)
   parts = [
     quoted(column.name),
     there,
@@ -241,17 +266,34 @@ fn line(column: Column, is_key: Bool, dialect: Dialect) String do
     if is_key do "primary key" else "" end,
     if is_open(column) or is_key do "" else "not null" end,
     if options.is_some(reflection.note(field, Unique)) do "unique" else "" end,
-    if is_key do "" else default_of(field.default, there) end,
+    if is_key do "" else default_in(column, there) end,
     match reflection.note(field, References) do
       Some(to) -> "references " + to
       None -> ""
     end,
+    check_of(column, there),
   ]
   lists.join(lists.filter(parts, p -> p != ""), " ")
 end
 
 # The type of a field without its Option.
 fn bare_kind(kind: String) String, do: regex.replace(kind, r"^Option\[(.*)\]$", "$1")
+
+# The type of a column. SQLite has none for JSON: it takes this for text, and a plan can tell it from other text.
+fn type_of(column: Column, dialect: Dialect) String do
+  match dialect do
+    SQLite when column.is_json -> JSON_TEXT
+    Postgres when column.is_json -> "jsonb"
+    _ -> kind_of(bare_kind(column.field.kind), dialect)
+  end
+end
+
+JSON_TEXT = "json text"
+
+# PostgreSQL checks the values of a `jsonb` on its own.
+fn check_of(column: Column, there: String) String, do: if there == JSON_TEXT do "check (json_valid(#{quoted(column.name)}))" else "" end
+
+fn default_in(column: Column, there: String) String, do: if column.is_json do "" else default_of(column.field.default, there) end
 
 IN_SQLITE = {"Bool": "integer", "Float": "real", "F32": "real", "F64": "real", "Bytes": "blob"}
 
@@ -538,10 +580,9 @@ end
 fn is_open(column: Column) Bool, do: strings.starts_with(column.field.kind, "Option[")
 
 fn new_plan(column: Column, look: Look) Plan do
-  kind = bare_kind(column.field.kind)
-  type_there = kind_of(kind, look.dialect)
-  default = match (default_of(column.field.default, type_there), column.field.default) do
-    ("", Some(text)) when kind == "String" and not is_open(column) -> "default " + literal(text)
+  type_there = type_of(column, look.dialect)
+  default = match (default_in(column, type_there), column.field.default) do
+    ("", Some(text)) when column.field.kind == "String" and not column.is_json -> "default " + literal(text)
     (known, _) -> known
   end
   to = reflection.note(column.field, References)
@@ -554,6 +595,7 @@ fn new_plan(column: Column, look: Look) Plan do
       Some(to) -> "references " + to
       None -> ""
     end,
+    check_of(column, type_there),
   ]
   sql = "alter table #{quoted(look.table)} add column #{lists.filter(words, w -> w != "") |> lists.join(" ")}"
   name = "#{look.table}.#{column.name}"
@@ -583,12 +625,14 @@ fn change_plans(_, None, _, _), do: []
 fn change_plans(column, Some(there), is_key, look) do
   name = "#{look.table}.#{column.name}"
   at = "alter table #{quoted(look.table)} alter column #{quoted(there.name)}"
-  type_there = kind_of(bare_kind(column.field.kind), look.dialect)
+  type_there = type_of(column, look.dialect)
   kind = if fits(type_there, there.kind, look.dialect) do
     NOTHING
   else
     hint("#{name} is #{strings.lower(there.kind)} in the database, and #{type_there} would fit its #{column.field.kind}. " + match look.dialect do
+      Postgres when column.is_json -> "By hand: #{at} type jsonb using to_jsonb(#{quoted(there.name)}), or #{quoted(there.name)}::jsonb if it already has JSON"
       Postgres -> "By hand: #{at} type #{type_there} using #{quoted(there.name)}::#{type_there}"
+      SQLite when column.is_json -> "SQLite cannot change that. It needs a new table, with the rows copied over, and json_quote(#{quoted(there.name)}) for what is no JSON yet"
       SQLite -> "SQLite cannot change that. It needs a new table, with the rows copied over"
     end)
   end
@@ -607,6 +651,8 @@ fn fits(wanted: String, there: String, dialect: Dialect) Bool
 fn fits(wanted, there, Postgres) do
   if wanted == "numeric" do
     there == "numeric" or strings.starts_with(there, "numeric(")
+  elsif wanted == "jsonb" do
+    there == "jsonb" or there == "json"
   elsif wanted == "text" do
     # Many types can be decoded as strings, like `uuid` or `date`.
     not regex.matches(there, r"(smallint|integer|bigint|real|double precision|numeric.*|boolean|bytea|.*\[\])")
@@ -617,8 +663,11 @@ end
 
 # SQLite only considers the type affinity, which is derived from the name of the type.
 fn fits(wanted, there, SQLite) do
+  if wanted == JSON_TEXT do
+    return strings.contains(strings.lower(there), "json")
+  end
   kind = affinity(strings.upper(there))
-  kind == wanted or kind == "any"
+  (kind == wanted or kind == "any") and strings.lower(there) != JSON_TEXT
 end
 
 fn affinity(there: String) String do
@@ -664,7 +713,7 @@ end
 fn left_plan(there: There, new: List[Column], look: Look, drops: Bool) Plan do
   name = "#{look.table}.#{there.name}"
   at = "alter table #{quoted(look.table)}"
-  renames = lists.filter(new, c -> fits(kind_of(bare_kind(c.field.kind), look.dialect), there.kind, look.dialect))
+  renames = lists.filter(new, c -> fits(type_of(c, look.dialect), there.kind, look.dialect))
     |> lists.map(c -> hint("if #{c.name} is only a new name for #{name}, take this instead of the step for a new column: #{at} rename column #{quoted(there.name)} to #{quoted(c.name)}"))
   own = lists.filter(look.indexes, i -> is_same(options.unwrap_or(i.column, ""), there.name, look.dialect))
   change = if there.is_key or look.dialect == SQLite and lists.any(own, i -> not i.is_alone) do
@@ -870,7 +919,7 @@ fn name_for([one]), do: one.name
 fn name_for([first | _]), do: first.name + "_and_more"
 
 fn known_of(wanted: Schema, dialect: Dialect) Known do
-  columns = lists.map(wanted.columns, c -> There(name: c.name, kind: kind_of(bare_kind(c.field.kind), dialect), is_required: Some(c.name) == wanted.key or not is_open(c), is_key: Some(c.name) == wanted.key))
+  columns = lists.map(wanted.columns, c -> There(name: c.name, kind: type_of(c, dialect), is_required: Some(c.name) == wanted.key or not is_open(c), is_key: Some(c.name) == wanted.key))
   # `create table` has the unique constraints, and other indexes are on their own.
   indexes = lists.filter(wanted.columns, c -> Some(c.name) != wanted.key) |> lists.flat_map(c -> do
     if is_unique(c) do
@@ -1023,7 +1072,7 @@ fn rename_column(found: (Snapshot, List[Part]), wanted: Schema, there: There, as
     None -> []
   end
   for column in new do
-    if fits(kind_of(bare_kind(column.field.kind), now.dialect), there.kind, now.dialect) do
+    if fits(type_of(column, now.dialect), there.kind, now.dialect) do
       if yes("Is `#{column.name}` a new name for `#{table}.#{there.name}`?", "#{table}.#{there.name}=#{column.name}", asked)? do
         return Ok(with_column(now, parts, table, there.name, column.name))
       end
@@ -1065,12 +1114,15 @@ end
 ## Inserts a row, and returns it as it is stored in the database. `row` is any struct whose fields are
 ## columns of the table. If it has no `id`, the database generates one.
 pub fn insert[A, B](db: Address[Store], into: Type[A], row: B) Result[A, String] do
-  given = columns(B)
-  places = given |> lists.map(c -> ":" + c.label) |> lists.join(", ")
-  # A struct for new rows can omit `Name`, and inherits the column names of the table.
-  names = lists.map(given, c -> options.unwrap_or(lists.find(columns(into), t -> t.field.name == c.field.name) |> options.map(t -> t.name), c.name))
-  sql = "insert into #{quoted(table(into))} (#{listed(names)}) values (#{places}) returning #{listed_of(into)}"
-  added: Option[A] = call First(sql, row) on db?
+  wanted = columns(into)
+  # A struct for new rows can omit `Name` and `Json`, and inherits them from the table.
+  given = lists.map(columns(B), c -> match lists.find(wanted, t -> t.field.name == c.field.name) do
+    Some(t) -> c with (name: t.name, is_json: c.is_json or t.is_json)
+    None -> c
+  end)
+  added = write(db, into, given, row, place -> do
+    "insert into #{quoted(table(into))} (#{listed(lists.map(given, c -> c.name))}) values (#{lists.map(given, place) |> lists.join(", ")})"
+  end)?
   options.ok_or(added, "the database did not add the row")
 end
 
@@ -1080,21 +1132,83 @@ fn listed_of[A](of: Type[A]) String do
   columns(of) |> lists.map(c -> if c.name == c.label do quoted(c.name) else "#{quoted(c.name)} as #{quoted(c.label)}" end) |> lists.join(", ")
 end
 
+# Runs a statement with the values of a row, and returns what it has written. `text` gets the placeholder of each column.
+fn write[A, B](db: Address[Store], of: Type[A], given: List[Column], row: B, text: fn(fn(Column) String) String) Result[Option[A], String] do
+  named = text(c -> ":" + c.label)
+  if not lists.any(given + columns(of), c -> c.is_json) do
+    return call First("#{named} returning #{listed_of(of)}", row) on db
+  end
+  dialect = dialect_of(db)?
+  side = side_of(of)
+  returning = " returning " + listed_as(side, "", "", InParts(dialect))
+  found: Option[Map[String, Json]] = match dialect do
+    SQLite -> call First(text(place_in_sqlite) + returning, values_in_sqlite(given, row)?) on db
+    Postgres -> call First(named + returning, row) on db
+  end?
+  first_of(found, side)
+end
+
+# A column of SQLite takes no value with parts, and `Json` rounds a Decimal. So these two are taken from the whole
+# row as JSON, by the database itself.
+fn place_in_sqlite(column: Column) String do
+  if column.is_json or is_exact(column) do
+    "nullif(:row -> #{literal(column.json_label)}, 'null')"
+  elsif is_bytes(column) do
+    "unhex(:row_#{column.label})"
+  else
+    ":row_#{column.label}"
+  end
+end
+
+fn values_in_sqlite[A](given: List[Column], row: A) Result[Map[String, Json], String] do
+  whole = json.write(row)
+  fields = json.parse(whole) |> results.map_err(why -> "the row cannot be stored with JSON: #{why}")? |> json.as_map |> options.unwrap_or({})
+  own = lists.map(given, c -> ("row_" + c.label, match maps.get(fields, c.json_label) do
+    Some(Text(raw)) when is_bytes(c) -> Text(hex_of(raw))
+    Some(value) -> value
+    None -> Null
+  end))
+  Ok(maps.put(maps.from(own), "row", Text(whole)))
+end
+
+# In Json, Bytes are a base64 string.
+fn hex_of(raw: String) String, do: bytes.from_base64(raw) |> results.unwrap |> bytes.to_hex
+
+fn is_bytes(column: Column) Bool, do: bare_kind(column.field.kind) == "Bytes"
+
+# Numbers that do not fit into those of `Json`, and lists of them.
+fn is_exact(column: Column) Bool, do: strings.starts_with(type_of(column, Postgres), "numeric")
+
 ## Returns the row with this primary key, or `None`.
 pub fn find[A, K](db: Address[Store], of: Type[A], key_value: K) Result[Option[A], String] do
-  found: Option[A] = call First("select #{listed_of(of)} from #{quoted(table(of))} where #{quoted(key(of)?.name)} = :key", {"key": key_value}) on db?
-  Ok(found)
+  rest = "from #{quoted(table(of))} where #{quoted(key(of)?.name)} = :key"
+  side = side_of(of)
+  if not has_json([side]) do
+    return call First("select #{listed_of(of)} #{rest}", {"key": key_value}) on db
+  end
+  found: Option[Map[String, Json]] = call First("select #{listed_as(side, "", "", InParts(dialect_of(db)?))} #{rest}", {"key": key_value}) on db?
+  first_of(found, side)
+end
+
+fn first_of[A](found: Option[Map[String, Json]], side: Side) Result[Option[A], String] do
+  match found do
+    Some(row) -> decoded(row, [side], None) |> results.map(Some)
+    None -> Ok(None)
+  end
 end
 
 ## Updates all columns of an existing row, and returns it. It is an `Err` if no row has its primary key.
 pub fn update[A](db: Address[Store], row: A) Result[A, String] do
   its_key = key(A)?
   id = its_key.name
-  sets = columns(A) |> lists.filter(c -> c.name != id) |> lists.map(c -> "#{quoted(c.name)} = :#{c.label}")
-  if lists.is_empty(sets) do
+  rest = columns(A) |> lists.filter(c -> c.name != id)
+  if lists.is_empty(rest) do
     return Err("#{reflection.name(A)} has nothing but its key")
   end
-  changed: Option[A] = call First("update #{quoted(table(A))} set #{lists.join(sets, ", ")} where #{quoted(id)} = :#{its_key.label} returning #{listed_of(A)}", row) on db?
+  changed = write(db, A, columns(A), row, place -> do
+    sets = lists.map(rest, c -> "#{quoted(c.name)} = #{place(c)}")
+    "update #{quoted(table(A))} set #{lists.join(sets, ", ")} where #{quoted(id)} = #{place(its_key)}"
+  end)?
   options.ok_or(changed, "there is no row in #{table(A)} with this #{id}")
 end
 
@@ -1107,7 +1221,9 @@ end
 # ---- queries
 
 ## Starts a query for all rows of a table.
-pub fn from[A](of: Type[A]) Select[A], do: Select(sides: [Side(table: table(of), columns: columns(of))])
+pub fn from[A](of: Type[A]) Select[A], do: Select(sides: [side_of(of)])
+
+fn side_of[A](of: Type[A]) Side, do: Side(table: table(of), columns: columns(of))
 
 ## A condition for `where`. It is built from a field and one of these functions:
 ##
@@ -1118,6 +1234,7 @@ pub fn from[A](of: Type[A]) Select[A], do: Select(sides: [Side(table: table(of),
 ## | `User.id \|> one_of([1, 2])` | `in (...)` |
 ## | `User.name \|> like("a%")` | pattern matching: `%` matches any string, and `_` a single character |
 ## | `is_null(User.age)` | also `is_not_null` |
+## | `Order.status \|> is_variant("Paid")` | the variant of a sum type with fields, in a column with `Json` |
 ## | `any_of([one, other])` | logical or, also `all_of`, `none_of` |
 pub struct Condition[A] do
   text: Piece
@@ -1144,8 +1261,11 @@ pub fn where_sql[A, V](query: Select[A], condition: String, values: V) Select[A]
 end
 
 fn narrowed[A](query: Select[A], text: Piece) Select[A] do
-  changed(query, side -> side with (conditions: side.conditions + [text]))
+  changed(query, side -> side with (conditions: side.conditions + [text])) |> refused(text.wrong)
 end
+
+# The first problem is the one that is reported.
+fn refused[A](query: Select[A], why: Option[String]) Select[A], do: if query.wrong == None do query with (wrong: why) else query end
 
 # Conditions and orders belong to a single table, so they have to come before a join.
 fn changed[A](query: Select[A], f: fn(Side) Side) Select[A] do
@@ -1220,6 +1340,7 @@ pub fn one_of[A, B](field: FieldOf[A, B], values: List[B]) Condition[A] do
   end
   places = lists.map(values, _ -> place_for(reflection.name(B))) |> lists.join(", ")
   Condition(text: Piece(
+    wrong: no_value(field),
     sql: "#{to_compare(column_of(field), reflection.name(B))} in (#{places})",
     values: lists.map(values, as_value),
     are_bytes: lists.map(values, _ -> reflection.name(B) == "Bytes"),
@@ -1229,13 +1350,50 @@ end
 ## Matches strings by a pattern: `%` matches any string, `_` a single character, and `\\` escapes them.
 ## It is case-insensitive for ASCII letters in SQLite, and case-sensitive in PostgreSQL.
 pub fn like[A](field: FieldOf[A, String], pattern: String) Condition[A] do
-  Condition(text: Piece(sql: "#{quoted(column_of(field))} like ? escape '\\'", values: [Text(pattern)], are_bytes: [false]))
+  Condition(text: Piece(sql: "#{quoted(column_of(field))} like ? escape '\\'", values: [Text(pattern)], are_bytes: [false], wrong: no_value(field)))
 end
 
 ## Matches rows where the field is NULL.
 pub fn is_null[A, B](field: FieldOf[A, B]) Condition[A], do: Condition(text: Piece(sql: quoted(column_of(field)) + " is null"))
 
 pub fn is_not_null[A, B](field: FieldOf[A, B]) Condition[A], do: Condition(text: Piece(sql: quoted(column_of(field)) + " is not null"))
+
+## Matches rows whose sum type has this variant, whatever its fields are. It is for a field with `Json`, and `equals` is
+## for one without. A name that the type does not have is an `Err` when the query is executed.
+##
+## ```eciton
+## #| import orm
+## #| type Status = Open | Paid(at: Int, receipt: String)
+## #| struct Order do
+## #|   id: Int
+## #|   @orm.Json
+## #|   status: Status
+## #| end
+## #| fn work(db: Address[Database]) Result[Void, String] do
+## paid = orm.from(Order) |> orm.where(Order.status |> orm.is_variant("Paid")) |> orm.all(db)?
+## # A field of a variant needs SQL, which is the same for both databases.
+## found = orm.from(Order) |> orm.where_sql("status ->> 'receipt' = ?", "R7") |> orm.first(db)?
+## #|   Ok()
+## #| end
+## ```
+pub fn is_variant[A, B](field: FieldOf[A, B], name: String) Condition[A] do
+  column = quoted(column_of(field))
+  all = reflection.variants(B)
+  known = lists.map(all, v -> v.name) |> lists.join(", ")
+  Condition(text: match lists.find(all, v -> v.name == name) do
+    _ when not is_in_json(field) -> Piece(sql: "1 = 0", wrong: Some("#{column_of(field)} is not stored as JSON. Use `equals` for a sum type without fields"))
+    None -> Piece(sql: "1 = 0", wrong: Some("#{reflection.name(B)} has no variant `#{name}`. It has #{known}"))
+    Some(variant) -> do
+      stored = options.unwrap_or(reflection.note(variant, json.Name), name)
+      # Without fields, it is only the name.
+      if lists.is_empty(variant.fields) do
+        Piece(sql: "cast(#{column} as text) = ? or #{column} ->> 'type' = ?", values: [Text(json.write(stored)), Text(stored)], are_bytes: [false, false])
+      else
+        Piece(sql: "#{column} ->> 'type' = ?", values: [Text(stored)], are_bytes: [false])
+      end
+    end
+  end)
+end
 
 ## Logical and. An empty list matches every row.
 pub fn all_of[A](conditions: List[Condition[A]]) Condition[A], do: Condition(text: together(lists.map(conditions, c -> c.text), "and", "1 = 1"))
@@ -1252,8 +1410,20 @@ end
 fn compared[A, B](field: FieldOf[A, B], sign: String, value: B) Condition[A] do
   kind = reflection.name(B)
   sql = "#{to_compare(column_of(field), kind)} #{sign} #{place_for(kind)}"
-  Condition(text: Piece(sql:, values: [as_value(value)], are_bytes: [kind == "Bytes"]))
+  Condition(text: Piece(sql:, values: [as_value(value)], are_bytes: [kind == "Bytes"], wrong: no_value(field)))
 end
+
+# JSON is not compared as a whole: the same value can be written in several ways.
+fn no_value[A, B](field: FieldOf[A, B]) Option[String] do
+  name = column_of(field)
+  if is_in_json(field) do
+    Some("#{name} is stored as JSON, which cannot be compared or sorted. Use `is_variant`, or SQL like `where_sql(\"#{name} ->> 'name' = ?\", value)`")
+  else
+    None
+  end
+end
+
+fn is_in_json[A, B](field: FieldOf[A, B]) Bool, do: options.is_some(reflection.note(field, Json))
 
 fn column_of[A, B](field: FieldOf[A, B]) String do
   options.unwrap_or(reflection.note(field, Name), options.unwrap_or(reflection.note(field, sqlite.Name), field.name))
@@ -1278,15 +1448,16 @@ fn glued(texts: List[Piece], between: String) Piece do
     sql: lists.map(texts, t -> t.sql) |> lists.join(between),
     values: lists.flat_map(texts, t -> t.values),
     are_bytes: lists.flat_map(texts, t -> t.are_bytes),
+    wrong: lists.find(texts, t -> t.wrong != None) |> options.then(t -> t.wrong),
   )
 end
 
 ## Sorts by a field in ascending order. Further calls add secondary sort keys. NULL comes first in
 ## SQLite, and last in PostgreSQL.
-pub fn order_by[A, B](query: Select[A], field: FieldOf[A, B]) Select[A], do: ordered(query, By(order_of(field), false))
+pub fn order_by[A, B](query: Select[A], field: FieldOf[A, B]) Select[A], do: ordered(query, By(order_of(field), false)) |> refused(no_value(field))
 
 ## Sorts by a field in descending order.
-pub fn order_by_desc[A, B](query: Select[A], field: FieldOf[A, B]) Select[A], do: ordered(query, By(order_of(field), true))
+pub fn order_by_desc[A, B](query: Select[A], field: FieldOf[A, B]) Select[A], do: ordered(query, By(order_of(field), true)) |> refused(no_value(field))
 
 ## Sorts by an expression in raw SQL, like `"lower(name), id desc"`.
 pub fn order_by_sql[A](query: Select[A], order: String) Select[A], do: ordered(query, BySql(order))
@@ -1410,13 +1581,20 @@ fn order_text(order: Order, before: String) String do
   end
 end
 
+# How the columns of a row are read.
+type Reading =
+  # By the database itself, into structs. In a tuple, their fields can have the names of JSON.
+  | Direct(has_json_names: Bool)
+  # Into a map, for `decoded`.
+  | InParts(dialect: Dialect)
+
 # The SQL of a query. With `keyed`, each row is preceded by the value of that column.
-fn text_of[A](query: Select[A], keyed: Option[String], is_json: Bool) Piece do
+fn text_of[A](query: Select[A], keyed: Option[Column], reading: Reading) Piece do
   match query.sides do
     [side] -> do
       listed = match keyed do
-        Some(column) -> "#{quoted(column)} as \"0\", #{listed_as(side, "", "1.", is_json)}"
-        None -> listed_as(side, "", "", is_json)
+        Some(column) -> "#{read_by(column, "", reading)} as \"0\", #{listed_as(side, "", "1.", reading)}"
+        None -> listed_as(side, "", "", reading)
       end
       where = conditions(side)
       where with (sql: "select #{listed} from #{quoted(side.table)}#{where.sql}#{in_order(side)}#{cut_off(query.most, query.skipped)}")
@@ -1424,7 +1602,7 @@ fn text_of[A](query: Select[A], keyed: Option[String], is_json: Bool) Piece do
     sides -> do
       all = lists.enumerate(sides)
       listed = lists.map(all, (i, side) -> do
-        listed_as(side, letter(i) + ".", if can_miss(side) do "#{i}?." else "#{i}." end, is_json)
+        listed_as(side, letter(i) + ".", if can_miss(side) do "#{i}?." else "#{i}." end, reading)
       end) |> lists.join(", ")
       order = lists.flat_map(all, (i, side) -> outer_order(side, letter(i) + ".")) |> lists.join(", ")
       from = lists.map(all, (i, side) -> source(side, letter(i))) |> glued("")
@@ -1471,18 +1649,93 @@ fn source(side: Side, name: String) Piece do
   end)
 end
 
-fn listed_as(side: Side, before: String, part: String, is_json: Bool) String do
+fn listed_as(side: Side, before: String, part: String, reading: Reading) String do
   side.columns |> lists.map(c -> do
-    label = part + if is_json do c.json_label else c.label end
-    if c.name == label do before + quoted(c.name) else "#{before}#{quoted(c.name)} as #{quoted(label)}" end
+    label = part + match reading do
+      Direct(true) -> c.json_label
+      _ -> c.label
+    end
+    value = read_by(c, before, reading)
+    if value == quoted(label) do value else "#{value} as #{quoted(label)}" end
   end) |> lists.join(", ")
 end
 
-# Whether the aliases of structs in a tuple are their JSON names. Only asks the database if the names
-# differ.
-fn wants_json[A](query: Select[A], db: Address[Store]) Result[Bool, String] do
-  makes_one = lists.any(query.sides, side -> lists.any(side.columns, c -> c.label != c.json_label))
-  if makes_one do Ok(dialect_of(db)? == Postgres) else Ok(false) end
+fn read_by(column: Column, before: String, reading: Reading) String do
+  name = before + quoted(column.name)
+  match reading do
+    Direct(_) -> name
+    # What is no JSON becomes a string, so it is an `Err` for its row, and not for the whole query.
+    InParts(SQLite) when column.is_json -> "case json_valid(#{name}) when 0 then json_quote(#{name}) else #{name} end"
+    InParts(_) when column.is_json -> "cast(#{name} as text)"
+    InParts(_) when is_exact(column) -> "cast(#{name} as #{strings.replace(type_of(column, Postgres), "numeric", "text")})"
+    InParts(SQLite) when is_bytes(column) -> "hex(#{name})"
+    InParts(Postgres) when is_bytes(column) -> "encode(#{name}, 'hex')"
+    _ -> name
+  end
+end
+
+fn has_json(sides: List[Side]) Bool, do: lists.any(sides, side -> lists.any(side.columns, c -> c.is_json))
+
+# Only asks the database if it makes a difference.
+fn reading_of[A](query: Select[A], is_tuple: Bool, db: Address[Store]) Result[Reading, String] do
+  if has_json(query.sides) do return Ok(InParts(dialect_of(db)?)) end
+  # The aliases of structs in a tuple are their JSON names in PostgreSQL.
+  has_others = lists.any(query.sides, side -> lists.any(side.columns, c -> c.label != c.json_label))
+  Ok(Direct(is_tuple and has_others and dialect_of(db)? == Postgres))
+end
+
+# Makes the value of a row whose columns were read `InParts`. SQLite cannot put JSON into a field, and PostgreSQL does
+# not say which row does not fit. So the row becomes JSON as a whole.
+fn decoded[A](row: Map[String, Json], sides: List[Side], keyed: Option[Column]) Result[A, String] do
+  value = name -> options.unwrap_or(maps.get(row, name), Null)
+  structs = lists.enumerate(sides) |> lists.map((i, side) -> do
+    own = lists.map(side.columns, c -> (c, value(part_of(sides, i, keyed) + c.label)))
+    if can_miss(side) and lists.all(own, (_, v) -> v == Null) do
+      "null"
+    else
+      "{" + (lists.map(own, (c, v) -> "#{json.write(c.json_label)}:#{as_json(c, v)}") |> lists.join(",")) + "}"
+    end
+  end)
+  text = match (structs, keyed) do
+    ([one], None) -> one
+    (_, Some(column)) -> "[#{as_json(column, value("0"))},#{lists.join(structs, ",")}]"
+    _ -> "[" + lists.join(structs, ",") + "]"
+  end
+  json.read(text) |> results.map_err(why -> do
+    rows = lists.enumerate(sides) |> lists.map((i, side) -> side.table + match key_among(side.columns) do
+      Some(key) -> " with #{key.name} #{as_json(key, value(part_of(sides, i, keyed) + key.label))}"
+      None -> ""
+    end)
+    "a row does not fit: #{lists.join(rows, ", ")}: #{why}"
+  end)
+end
+
+# What `text_of` puts before the names of the columns of a table.
+fn part_of(sides: List[Side], i: Int, keyed: Option[Column]) String do
+  match sides do
+    [_] -> if keyed == None do "" else "1." end
+    _ -> if options.unwrap(lists.get(sides, i)) |> can_miss do "#{i}?." else "#{i}." end
+  end
+end
+
+# The JSON of a column that was read `InParts`.
+fn as_json(column: Column, value: Json) String do
+  match value do
+    Text(text) when column.is_json -> text
+    Text(raw) when is_bytes(column) -> json.write(bytes.from_hex(raw) |> results.unwrap)
+    Whole(n) when bare_kind(column.field.kind) == "Bool" and (n == 0 or n == 1) -> if n == 1 do "true" else "false" end
+    _ when is_exact(column) -> with_digits(value)
+    _ -> json.write(value)
+  end
+end
+
+# A number that was read as text, to keep all of its digits.
+fn with_digits(value: Json) String do
+  match value do
+    Text(text) when regex.matches(text, r"-?[0-9]+(\.[0-9]+)?") -> text
+    Array(items) -> "[" + lists.join(lists.map(items, with_digits), ",") + "]"
+    _ -> json.write(value)
+  end
 end
 
 # Prepares a statement for this database. In SQLite, text never equals a blob, so Bytes are bound as hex
@@ -1514,14 +1767,25 @@ end
 pub fn sql[A](query: Select[A]) String do
   match query.wrong do
     Some(why) -> "-- " + why
-    None -> with_names(text_of(query, None, false).sql)
+    None -> with_names(text_of(query, None, Direct(false)).sql)
   end
 end
 
 ## Executes the query, and returns all rows as structs. The rows of a join are tuples.
 pub fn all[A](query: Select[A], db: Address[Store]) Result[List[A], String] do
-  statement, values = ready(query, text_of(query, None, is_joined(query) and wants_json(query, db)?), db)?
-  call Query(statement, values) on db
+  reading = reading_of(query, is_joined(query), db)?
+  statement, values = ready(query, text_of(query, None, reading), db)?
+  rows_of(statement, values, query.sides, None, reading, db)
+end
+
+fn rows_of[A](statement: String, values: Map[String, Json], sides: List[Side], keyed: Option[Column], reading: Reading, db: Address[Store]) Result[List[A], String] do
+  match reading do
+    Direct(_) -> call Query(statement, values) on db
+    InParts(_) -> do
+      rows: List[Map[String, Json]] = call Query(statement, values) on db?
+      lists.map(rows, row -> decoded(row, sides, keyed)) |> results.all
+    end
+  end
 end
 
 fn is_joined[A](query: Select[A]) Bool, do: lists.length(query.sides) > 1
@@ -1534,7 +1798,7 @@ end
 
 ## Returns the number of rows.
 pub fn count[A](query: Select[A], db: Address[Store]) Result[Int, String] do
-  text = text_of(query, None, false)
+  text = text_of(query, None, Direct(false))
   statement, values = ready(query, text with (sql: "select count(*) from (#{text.sql}) as found"), db)?
   number: Option[Int] = call First(statement, values) on db?
   Ok(options.unwrap_or(number, 0))
@@ -1557,8 +1821,10 @@ end
 pub fn grouped[A, K](query: Select[A], field: FieldOf[A, K], keys: List[K], db: Address[Store]) Result[Map[K, List[A]], String] do
   empty: Map[K, List[A]] = lists.map(keys, k -> (k, [])) |> maps.from
   query = where(query, one_of(field, keys))
-  statement, values = ready(query, text_of(query, Some(column_of(field)), wants_json(query, db)?), db)?
-  rows: List[(K, A)] = call Query(statement, values) on db?
+  reading = reading_of(query, true, db)?
+  keyed = lists.flat_map(query.sides, side -> side.columns) |> lists.find(c -> c.name == column_of(field))
+  statement, values = ready(query, text_of(query, keyed, reading), db)?
+  rows: List[(K, A)] = rows_of(statement, values, query.sides, keyed, reading, db)?
   # In reverse, as prepending to a list is O(1).
   Ok(lists.reverse(rows) |> lists.reduce(empty, (groups, (k, row)) -> do
     maps.put(groups, k, [row | options.unwrap_or(maps.get(groups, k), [])])

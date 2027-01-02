@@ -3,7 +3,7 @@
 An ORM for [Eciton](https://github.com/bllyanos/eciton-lang), with support for SQLite and PostgreSQL. Structs are mapped to
 tables, queries are type-checked at compile time, and schema changes are generated as SQL migrations.
 
-**Status: experimental**, like Eciton itself. The API can change with every version. It needs Eciton 0.12.
+**Status: experimental**, like Eciton itself. The API can change with every version. It needs Eciton 0.13.
 
 **[Documentation](https://eciton.editiano.com/orm/)**: a guide, both databases, and the whole API
 
@@ -240,7 +240,7 @@ eciton test       # with SQLite
 `manual/make.sh` makes the [documentation](https://eciton.editiano.com/orm/) out of `manual/docs`, and runs all code in it, with a PostgreSQL in Docker
 too.
 
-`./test.sh postgres:18` uses another PostgreSQL image. A release is a Git tag like `v0.13.0`, with the same version in
+`./test.sh postgres:18` uses another PostgreSQL image. A release is a Git tag like `v0.14.0`, with the same version in
 `eciton.toml`.
 
 ## License

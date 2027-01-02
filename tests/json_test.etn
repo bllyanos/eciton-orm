@@ -1,0 +1,244 @@
+# Fields with `@orm.Json`, in SQLite. `postgres/tests/json_test.etn` has the same for PostgreSQL.
+
+import assert
+import files
+import json
+import lists
+import maps
+import options
+import orm
+import paths
+import results
+import sqlite
+import strings
+
+type Carrier = Post | Courier
+
+type Status =
+  | Open
+  | Paid(at: Int, receipt: String)
+  | Sent(at: Int, receipt: String, by: Carrier, cost: Decimal, note: Option[String])
+  | @json.Name("gone") Cancelled(why: String)
+
+struct Place do
+  street: String
+  numbers: List[Int]
+end
+
+@orm.Table("orders")
+struct Order do
+  id: Int
+  customer: String
+  total: Decimal
+  weight: Float = 0.1
+  is_gift: Bool = false
+  photo: Bytes = b"\x00\xff"
+  carrier: Option[Carrier]
+  @orm.Json
+  status: Status
+  @orm.Json
+  to: Option[Place]
+end
+
+# It inherits `Json` from the table, as it inherits `Name`.
+struct NewOrder do
+  customer: String
+  total: Decimal = Decimal("12345678901234567890.10")
+  photo: Bytes = b"\x00\xff"
+  status: Status
+end
+
+struct Item do
+  id: Int
+  order: Int
+  name: String
+  @orm.Name("made_of")
+  @orm.Json
+  parts: Map[String, Decimal]
+end
+
+SENT = Sent(at: 2, receipt: "it's \"R1\" ?", by: Courier, cost: Decimal("98765432109876543210.50"), note: None)
+EVERY = [Open, Paid(at: 1, receipt: "R1"), SENT, Cancelled(why: "too late")]
+
+fn ready() Address[Database] do
+  db = sqlite.open(":memory:") |> results.unwrap
+  orm.create(db, Order) |> results.unwrap
+  orm.create(db, Item) |> results.unwrap
+  db
+end
+
+fn add(db: Address[Database], status: Status) Order, do: orm.insert(db, Order, NewOrder(customer: "ada", status:)) |> results.unwrap
+
+fn ids(orders: Result[List[Order], String]) List[Int], do: orders |> results.unwrap |> lists.map(o -> o.id)
+
+test "every variant comes back as it was" do
+  db = ready()
+  for status in EVERY do
+    order = add(db, status)
+    assert.equal(order, Order(id: order.id, customer: "ada", total: Decimal("12345678901234567890.10"), carrier: None, status:, to: None))
+    assert.equal(orm.find(db, Order, order.id), Ok(Some(order)))
+
+    other = order with (is_gift: true, weight: 1.0e-7, carrier: Some(Post), photo: b"", total: Decimal("-3"), to: Some(Place(street: "a\nb", numbers: [1, 2])))
+    assert.equal(orm.update(db, other), Ok(other))
+    assert.equal(orm.find(db, Order, order.id), Ok(Some(other)))
+    assert.equal(orm.update(db, order), Ok(order))
+  end
+  all = orm.from(Order) |> orm.order_by(Order.id) |> orm.all(db)?
+  assert.equal(lists.map(all, o -> o.status), EVERY)
+  assert.equal(orm.find(db, Order, 9), Ok(None))
+  assert.is_true(results.unwrap_err(orm.update(db, lists.first(all)? with (id: 9))) |> strings.contains("no row in orders"))
+end
+
+test "orders by their variant, and by its fields" do
+  db = ready()
+  lists.for_each(EVERY, status -> add(db, status))
+  orders = orm.from(Order) |> orm.order_by(Order.id)
+  by = condition -> orders |> orm.where(condition) |> orm.all(db) |> ids
+  assert.equal(by(Order.status |> orm.is_variant("Open")), [1])
+  assert.equal(by(Order.status |> orm.is_variant("Paid")), [2])
+  assert.equal(by(Order.status |> orm.is_variant("Cancelled")), [4])
+  assert.equal(by(orm.none_of([Order.status |> orm.is_variant("Open"), Order.status |> orm.is_variant("Sent")])), [2, 4])
+  assert.equal(by(orm.all_of([Order.status |> orm.is_variant("Paid"), Order.id |> orm.more_than(2)])), [])
+  assert.equal(by(orm.is_null(Order.to)), [1, 2, 3, 4])
+  assert.equal(orders |> orm.where_sql("status ->> 'receipt' = ?", "R1") |> orm.all(db) |> ids, [2])
+  assert.equal(orders |> orm.where_sql("cast(status ->> 'at' as bigint) >= ?", 2) |> orm.all(db) |> ids, [3])
+  assert.equal(orders |> orm.where(Order.status |> orm.is_variant("Open")) |> orm.count(db), Ok(1))
+  assert.equal(orders |> orm.where(Order.status |> orm.is_variant("Open")) |> orm.delete_all(db), Ok(1))
+end
+
+test "what one cannot ask about JSON" do
+  db = ready()
+  orders = orm.from(Order)
+  why = query -> orm.all(query, db) |> results.unwrap_err
+  assert.equal(why(orders |> orm.where(Order.status |> orm.is_variant("Payed"))), "Status has no variant `Payed`. It has Open, Paid, Sent, Cancelled")
+  assert.equal(why(orders |> orm.where(Order.carrier |> orm.is_variant("Post"))), "carrier is not stored as JSON. Use `equals` for a sum type without fields")
+  for condition in [Order.status |> orm.equals(Open), Order.status |> orm.not_equals(Open), Order.status |> orm.one_of([Open]), orm.any_of([Order.id |> orm.equals(1), Order.status |> orm.equals(Open)])] do
+    assert.is_true(why(orders |> orm.where(condition)) |> strings.starts_with("status is stored as JSON, which cannot be compared"))
+    assert.is_true(orders |> orm.where(condition) |> orm.delete_all(db) |> results.is_err)
+  end
+  assert.is_true(why(orders |> orm.order_by(Order.status)) |> strings.starts_with("status is stored as JSON"))
+end
+
+test "joins and groups" do
+  db = ready()
+  first = add(db, SENT)
+  second = add(db, Open)
+  item = orm.insert(db, Item, Item(id: 1, order: 1, name: "chair", parts: {"wood": Decimal("1.50")}))?
+  orders = orm.from(Order) |> orm.order_by(Order.id)
+  items = orm.from(Item)
+  assert.equal(orm.join(orders, items, Order.id, Item.order) |> orm.all(db), Ok([(first, item)]))
+  assert.equal(orm.left_join(orders, items, Order.id, Item.order) |> orm.all(db), Ok([(first, Some(item)), (second, None)]))
+  assert.equal(orm.left_join(orders, items, Order.id, Item.order) |> orm.left_join_first(items, Order.id, Item.order) |> orm.all(db), Ok([(first, Some(item), Some(item)), (second, None, None)]))
+  assert.equal(orm.left_join(orders |> orm.where(Order.status |> orm.is_variant("Open")), items, Order.id, Item.order) |> orm.first(db), Ok(Some((second, None))))
+  assert.equal(items |> orm.grouped(Item.order, [1, 2], db), Ok({1: [item], 2: []}))
+  assert.equal(orders |> orm.grouped(Order.total, [first.total], db), Ok({first.total: [first, second]}))
+end
+
+test "a row that does not fit is an Err with its key" do
+  db = ready()
+  lists.for_each(EVERY, status -> add(db, status))
+  broken = text -> call Run("update orders set status = ? where id = 2", text) on db |> results.unwrap
+  orders = orm.from(Order)
+  broken("{\"type\": \"Paid\", \"at\": 1}")
+  why = "a row does not fit: orders with id 2: status: `receipt` is missing"
+  assert.equal(orm.find(db, Order, 2), Err(why))
+  assert.equal(orders |> orm.all(db), Err(why))
+  assert.equal(orders |> orm.grouped(Order.customer, ["ada"], db), Err("a row does not fit: orders with id 2: [1].status: `receipt` is missing"))
+  # The others are still there.
+  assert.equal(orders |> orm.where(Order.id |> orm.not_equals(2)) |> orm.count(db), Ok(3))
+  orm.insert(db, Item, Item(id: 7, order: 2, name: "chair", parts: {}))?
+  assert.equal(orm.join(orm.from(Item), orders, Item.order, Order.id) |> orm.all(db) |> results.unwrap_err, "a row does not fit: items with id 7, orders with id 2: [1].status: `receipt` is missing")
+  broken("{\"type\": \"Lost\"}")
+  assert.is_true(orm.find(db, Order, 2) |> results.unwrap_err |> strings.contains("orders with id 2: status: \"Lost\" is no variant of Status"))
+  broken("null")
+  assert.is_true(orm.find(db, Order, 2) |> results.is_err)
+  # More than the variant needs is no harm, as with all JSON.
+  broken("{\"type\": \"Open\", \"why\": \"x\"}")
+  assert.equal(orm.find(db, Order, 2)? |> options.map(o -> o.status), Some(Open))
+  assert.equal(orders |> orm.where(Order.status |> orm.is_variant("Open")) |> orm.count(db), Ok(2))
+end
+
+@orm.Table("orders")
+struct OldOrder do
+  id: Int
+  customer: String
+  total: Decimal
+  weight: Float = 0.1
+  is_gift: Bool = false
+  photo: Bytes = b"\x00\xff"
+  carrier: Option[Carrier]
+  status: Carrier
+end
+
+test "the column is text that is JSON" do
+  db = ready()
+  sql: Option[String] = call First("select sql from sqlite_master where name = 'items'") on db?
+  assert.equal(sql, Some("""
+CREATE TABLE "items" (
+  "id" integer primary key,
+  "order" integer not null,
+  "name" text not null,
+  "made_of" json text not null check (json_valid("made_of"))
+)
+""" |> strings.trim))
+  lists.for_each(EVERY, status -> add(db, status))
+  stored: List[String] = call Query("select status from orders where id <> 3 order by id") on db?
+  assert.equal(stored, ["\"Open\"", "{\"type\":\"Paid\",\"at\":1,\"receipt\":\"R1\"}", "{\"type\":\"gone\",\"why\":\"too late\"}"])
+  assert.is_true(call Run("update orders set status = 'Open'") on db |> results.unwrap_err |> strings.contains("CHECK"))
+end
+
+test "text that is no JSON, in a table that somebody else made" do
+  db = sqlite.open(":memory:")?
+  call Run("create table items (id integer primary key, \"order\" integer, name text, made_of text); insert into items values (3, 1, 'x', 'wood'), (4, 1, 'y', '{\"wood\": 1.50}')") on db?
+  assert.is_true(orm.from(Item) |> orm.all(db) |> results.unwrap_err |> strings.starts_with("a row does not fit: items with id 3: parts: "))
+  assert.equal(orm.find(db, Item, 4), Ok(Some(Item(id: 4, order: 1, name: "y", parts: {"wood": Decimal("1.50")}))))
+  hints = orm.plan(db, [orm.schema(Item)])?.hints
+  assert.is_true(lists.any(hints, h -> strings.contains(h, "json_quote(\"made_of\")")))
+end
+
+struct Counter do
+  id: Int
+  count: U64
+  @orm.Json
+  more: List[Int]
+end
+
+test "a number that is too large is an Err" do
+  db = sqlite.open(":memory:")?
+  orm.create(db, Counter)?
+  why = orm.insert(db, Counter, Counter(id: 1, count: U64(18_446_744_073_709_551_615), more: [])) |> results.unwrap_err
+  assert.is_true(strings.contains(why, "18446744073709551615 does not fit in an Int"))
+  assert.equal(orm.insert(db, Counter, Counter(id: 1, count: U64(5), more: [6])), Ok(Counter(id: 1, count: U64(5), more: [6])))
+end
+
+test "a plan and a migration with JSON" do
+  db = ready()
+  assert.equal(orm.plan(db, [orm.schema(Order), orm.schema(Item)]), Ok(orm.Plan(steps: [], hints: [])))
+
+  folder = files.temp_folder()?
+  orm.generate(folder, SQLite, [orm.schema(OldOrder)], ["first"])?
+  # Names of variants are no JSON yet, so that needs a decision.
+  why = orm.generate(folder, SQLite, [orm.schema(Order)], ["second"]) |> results.unwrap_err
+  assert.is_true(strings.contains(why, "orders.status is text in the database, and json text would fit its Status"))
+
+  empty = paths.join(folder, "empty")
+  orm.generate(empty, SQLite, [orm.schema(Before)], ["first"])?
+  orm.generate(empty, SQLite, [orm.schema(Item)], ["second"]) |> results.unwrap_err
+  orm.generate(empty, SQLite, [orm.schema(After)], ["second"])?
+  assert.equal(files.read(paths.join(empty, "0002_second.sql")), Ok("alter table \"items\" add column \"parts\" json text check (json_valid(\"parts\"));\n"))
+  assert.equal(orm.generate(empty, SQLite, [orm.schema(After)], ["--check"]), Ok("nothing to do"))
+end
+
+@orm.Table("items")
+struct Before do
+  id: Int
+  name: String
+end
+
+@orm.Table("items")
+struct After do
+  id: Int
+  name: String
+  @orm.Json
+  parts: Option[List[Int]]
+end

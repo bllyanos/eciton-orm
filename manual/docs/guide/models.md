@@ -79,6 +79,7 @@ CREATE INDEX "books_author_index" on "books" ("author");
 | `@orm.Unique` | no two rows can have the same value |
 | `@orm.Index` | makes an index, so conditions on this column are fast in a large table |
 | `@orm.References("authors(id)")` | a foreign key: the value has to exist there. Actions fit in too, as in `"authors(id) on delete cascade"` |
+| `@orm.Json` | stores the whole value as JSON, for [types with parts](#types) |
 
 A table with names from another time could be:
 
@@ -116,7 +117,8 @@ In your program it is always `Customer.name`, whatever the column is called.
 | `String` | `text` | `text` |
 | `Bytes` | `blob` | `bytea` |
 | `List[Int]` | | `bigint[]` |
-| a sum type | `text` | `text` |
+| a sum type without fields | `text` | `text` |
+| any type with `@orm.Json` | `json text` | `jsonb` |
 
 - **Smaller integers** like `I32` and `U8` get a smaller column in PostgreSQL.
 - **A sum type** is stored by the name of its variant, as long as no variant has fields:
@@ -138,7 +140,28 @@ end
 #| fn struct_row(db: Address[Database]) Result[Edition, String], do: orm.insert(db, Edition, Edition(id: 1, format: Audio))
 ```
 
-- **A sum type whose variants have fields** needs a decision first: [a case study](sum-types.md).
+- **A sum type whose variants have fields**, a struct or a map needs `@orm.Json` before the field. Then the whole value is JSON in one
+  column. [Orders with a sum type](sum-types.md) shows how one asks for its parts, and when separate columns are better:
+
+```eciton
+struct Shelf do
+  room: String
+  number: Int
+end
+
+struct Copy do
+  id: Int
+  @orm.Json
+  place: Shelf
+end
+#| fn main(), do: io.print(work())
+#| fn work() Result[Copy, String] do
+#| db = sqlite.open(":memory:")?
+#| orm.create(db, Copy)?
+#| orm.insert(db, Copy, Copy(id: 1, place: Shelf(room: "north", number: 3)))
+#| end
+```
+
 - **A point in time** is best an `Int`, as `time.now()` returns it: the milliseconds since 1970.
 - **Money** is a `Decimal`, and never a `Float`.
 - **Newtypes** are not supported yet. Such a field is stored as text, whatever is in it.
